@@ -95,7 +95,7 @@ export interface NormalizedOhlcvBar {
   high: number;
   low: number;
   close: number;
-  volume: number;
+  volume: number | null;
 }
 
 export interface HistoricalCandleSeries {
@@ -128,6 +128,7 @@ export interface ProviderCapabilities {
   displayName: string;
   supportedExchanges: Exchange[];
   supportedModes: DataFeedMode[];
+  supportedIntervals?: ChartInterval[];
   requiresPaidLicenseForLive: boolean;
   commercialRedistributionAllowed: boolean;
   isConfigured: boolean;

@@ -88,6 +88,7 @@ export interface MainDashboardPageProps {
   previewTier: SubscriptionTier;
   globalSearch: string;
   onNavigate: (route: NavRouteId) => void;
+  onOpenStockChart?: (exchange: ExchangeCode, symbol: string) => void;
   onOpenLanding: () => void;
   onOpenDesignSystem: () => void;
 }
@@ -96,6 +97,7 @@ export function MainDashboardPage({
   previewTier,
   globalSearch,
   onNavigate,
+  onOpenStockChart,
   onOpenLanding,
   onOpenDesignSystem,
 }: MainDashboardPageProps) {
@@ -604,7 +606,11 @@ export function MainDashboardPage({
                           : 'neutral'
                   }
                   provenanceLabel={`${selectedQuote.provenance.sourceName} · ${selectedQuote.provenance.feedMode} · ${formatIstTimestamp(selectedQuote.provenance.exchangeTimestamp ?? selectedQuote.provenance.marketTimestamp)}`}
-                  onInspectChart={() => onNavigate('stock-charts')}
+                  onInspectChart={() =>
+                    onOpenStockChart
+                      ? onOpenStockChart(selectedQuote.exchange, selectedQuote.symbol)
+                      : onNavigate('stock-charts')
+                  }
                 />
               )}
             </div>

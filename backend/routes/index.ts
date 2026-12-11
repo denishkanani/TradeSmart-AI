@@ -11,12 +11,20 @@ import type { MarketDataCacheService } from '../providers/market_data/cache.serv
 import type { MarketDataProviderRegistry } from '../providers/market_data/provider.registry';
 import { createErrorResponse } from '../schemas/common.schema';
 import type { RequestWithId } from '../middleware/requestLogger';
+import type { AiIntelligenceService } from '../services/ai/ai.service';
 import type { MarketDataService } from '../services/market_data/marketData.service';
+import type { PortfolioIntelligenceService } from '../services/portfolio/portfolio.intelligence.service';
+import type { RiskAnalysisService } from '../services/risk/risk.service';
+import type { ScreenerService } from '../services/screener/screener.service';
 import { createAdminRouter } from './admin.routes';
+import { createAiRouter } from './ai.routes';
 import { createAuthRouter } from './auth.routes';
 import { createHealthRouter } from './health.routes';
+import { createIntelligenceRouter } from './intelligence.routes';
 import { createMarketDataRouter } from './market.routes';
 import { createPortfolioRouter } from './portfolio.routes';
+import { createRiskRouter } from './risk.routes';
+import { createScreenerRouter } from './screener.routes';
 import { createSubscriptionRouter } from './subscription.routes';
 import { createUserRouter } from './user.routes';
 import { createWatchlistRouter } from './watchlist.routes';
@@ -29,6 +37,10 @@ export function createApiV1Router(
     repository: PersistenceRepository;
     authService: AuthService;
     marketDataService: MarketDataService;
+    screenerService: ScreenerService;
+    aiService: AiIntelligenceService;
+    riskService: RiskAnalysisService;
+    portfolioIntelligenceService?: PortfolioIntelligenceService;
     marketCache?: MarketDataCacheService;
   },
 ): Router {
@@ -39,8 +51,30 @@ export function createApiV1Router(
   router.use('/', createSubscriptionRouter(env, deps.authService, deps.repository));
   router.use('/', createAuthRouter(env, deps.authService, deps.repository));
   router.use('/', createUserRouter(deps.authService, deps.repository));
-  router.use('/', createWatchlistRouter(env, deps.authService, deps.repository, deps.marketDataService));
-  router.use('/', createPortfolioRouter(env, deps.authService, deps.repository, deps.marketDataService));
+  router.use(
+    '/',
+    createWatchlistRouter(
+      env,
+      deps.authService,
+      deps.repository,
+      deps.marketDataService,
+      deps.screenerService,
+    ),
+  );
+  router.use('/', createScreenerRouter(env, deps.authService, deps.repository, deps.screenerService));
+  router.use('/', createAiRouter(env, deps.authService, deps.repository, deps.aiService));
+  router.use('/', createIntelligenceRouter(env, deps.authService, deps.aiService));
+  router.use('/', createRiskRouter(env, deps.authService, deps.repository, deps.riskService));
+  router.use(
+    '/',
+    createPortfolioRouter(
+      env,
+      deps.authService,
+      deps.repository,
+      deps.marketDataService,
+      deps.portfolioIntelligenceService,
+    ),
+  );
   router.use('/', createAdminRouter(deps.authService, deps.repository));
 
   // Explicit 404 JSON envelope for unknown /api/v1/* endpoints

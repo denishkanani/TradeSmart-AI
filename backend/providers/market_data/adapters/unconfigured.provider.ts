@@ -22,6 +22,7 @@ export class UnconfiguredMarketDataProvider implements MarketDataProvider {
       displayName: 'Unconfigured (Awaiting Licensed Market Data Provider)',
       supportedExchanges: ['NSE', 'BSE'],
       supportedModes: [],
+      supportedIntervals: [],
       requiresPaidLicenseForLive: true,
       commercialRedistributionAllowed: false,
       isConfigured: false,

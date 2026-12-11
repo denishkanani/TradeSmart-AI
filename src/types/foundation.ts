@@ -24,11 +24,14 @@ export interface PlannedSubsystem {
   implemented: boolean;
 }
 
+export type ChartIntervalDto = '1m' | '5m' | '15m' | '30m' | '1h' | '4h' | '1D' | '1W' | '1M';
+
 export interface MarketProviderCapability {
   providerId: string;
   displayName: string;
   supportedExchanges: ('NSE' | 'BSE')[];
   supportedModes: ('LIVE' | 'DELAYED' | 'HISTORICAL' | 'MOCK')[];
+  supportedIntervals?: ChartIntervalDto[];
   requiresPaidLicenseForLive: boolean;
   commercialRedistributionAllowed?: boolean;
   isConfigured: boolean;
@@ -72,6 +75,9 @@ export interface SubscriptionPlanDto {
     maxTrackedPortfolios: number;
     maxHoldingsPerPortfolio: number;
     maxIndicatorsPerChart: number;
+    maxSavedScreeners?: number;
+    maxScreenerFilters?: number;
+    maxComparisonInstruments?: number;
   };
 }
 
@@ -174,14 +180,14 @@ export interface HistoricalCandleDto {
   high: number;
   low: number;
   close: number;
-  volume: number;
+  volume: number | null;
 }
 
 export interface HistoricalCandleSeriesDto {
   instrumentId?: string;
   exchange: ExchangeCode;
   symbol: string;
-  interval: '1m' | '5m' | '15m' | '1h' | '1D' | '1W' | '1M';
+  interval: ChartIntervalDto;
   currency: 'INR';
   candles: HistoricalCandleDto[];
   freshness?: FeedFreshness;
@@ -362,6 +368,7 @@ export interface WatchlistItemDto {
   watchlistId: string;
   symbol: string;
   exchange: ExchangeCode;
+  notes?: string;
   createdAt: string;
   quote?: NormalizedMarketQuoteDto | null;
 }
@@ -372,6 +379,7 @@ export interface WatchlistWithItemsDto {
   name: string;
   createdAt: string;
   updatedAt: string;
+  totalItemCount?: number;
   items: WatchlistItemDto[];
 }
 
@@ -387,12 +395,18 @@ export interface FeedStatusBannerDto {
 export interface WatchlistsListResponse {
   watchlists: WatchlistWithItemsDto[];
   quotes?: Record<string, NormalizedMarketQuoteDto | null>;
+  appliedQuery?: {
+    sortBy: WatchlistSortFieldDto;
+    sortDir: 'asc' | 'desc';
+    searchQuery: string;
+  };
   feedStatus?: FeedStatusBannerDto;
   quota: {
     tier: SubscriptionTier;
     maxWatchlists: number;
     remainingWatchlists: number;
     maxSymbolsPerWatchlist: number;
+    maxComparisonInstruments?: number;
   };
 }
 
@@ -497,4 +511,1422 @@ export interface SubscriptionMeResponse {
   paymentGatewayConfigured: boolean;
   paymentGatewayProvider: string;
   billingPolicy: string;
+}
+
+// Phase 7 — Stock Screener, Stock Comparison & Watchlist Intelligence DTOs
+export type WatchlistSortFieldDto =
+  | 'createdAt'
+  | 'symbol'
+  | 'exchange'
+  | 'lastPrice'
+  | 'changePercent';
+
+export type ScreenerExchangeScopeDto = 'ALL' | 'NSE' | 'BSE';
+export type ScreenerLogicDto = 'AND' | 'OR';
+export type ScreenerCategoryDto = 'MARKET' | 'TECHNICAL' | 'FUNDAMENTAL';
+export type ScreenerOperatorDto = 'gt' | 'gte' | 'lt' | 'lte' | 'between' | 'eq';
+export type ComparisonPeriodDto = '1M' | '3M' | '6M' | '1Y';
+
+export type ScreenerSortFieldDto =
+  | 'symbol'
+  | 'companyName'
+  | 'exchange'
+  | 'lastPrice'
+  | 'changePercent'
+  | 'volume'
+  | 'turnover'
+  | 'marketCap'
+  | 'rsi14'
+  | 'volumeVsAvg20'
+  | 'peRatio'
+  | 'dividendYield'
+  | 'debtToEquity';
+
+export interface ScreenerFilterRuleDto {
+  field: string;
+  operator: ScreenerOperatorDto;
+  value?: number | string;
+  valueTo?: number;
+}
+
+export interface ScreenerFilterDefinitionDto {
+  field: string;
+  label: string;
+  category: ScreenerCategoryDto;
+  valueType: 'number' | 'enum';
+  unit: string | null;
+  operators: ScreenerOperatorDto[];
+  enumOptions?: Array<{ value: string; label: string }>;
+  minValue?: number;
+  maxValue?: number;
+  requiredTier: SubscriptionTier;
+  requiresHistoricalCandles: boolean;
+  requiresFundamentalProvider: boolean;
+  description: string;
+  availableForTier: boolean;
+  providerSupported: boolean;
+}
+
+export interface FundamentalProviderStatusDto {
+  configured: boolean;
+  providerName: string | null;
+  message: string;
+}
+
+export interface ScreenerFilterCatalogResponseDto {
+  tier: SubscriptionTier;
+  limits: {
+    maxScreenerFilters: number;
+    maxSavedScreeners: number;
+    maxComparisonInstruments: number;
+    maxCandidatesPerScan: number;
+  };
+  fundamentalProviderStatus: FundamentalProviderStatusDto;
+  filters: ScreenerFilterDefinitionDto[];
+  nonAdvisoryDisclaimer: string;
+}
+
+export interface ScreenerTemplateDto {
+  id: string;
+  name: string;
+  category: ScreenerCategoryDto;
+  description: string;
+  exchangeScope: ScreenerExchangeScopeDto;
+  logic: ScreenerLogicDto;
+  filters: ScreenerFilterRuleDto[];
+  defaultSortBy: ScreenerSortFieldDto;
+  defaultSortDir: 'asc' | 'desc';
+  requiredTier: SubscriptionTier;
+  requiresHistoricalCandles: boolean;
+  requiresFundamentalProvider: boolean;
+  nonAdvisoryNotice: string;
+  availableForTier: boolean;
+  providerSupported: boolean;
+}
+
+export interface ScreenerTemplatesResponseDto {
+  tier: SubscriptionTier;
+  fundamentalProviderStatus: FundamentalProviderStatusDto;
+  templates: ScreenerTemplateDto[];
+  nonAdvisoryDisclaimer: string;
+}
+
+export interface CalculatedTechnicalMetricsDto {
+  rsi14: number | null;
+  sma20: number | null;
+  sma50: number | null;
+  sma200: number | null;
+  ema20: number | null;
+  ema50: number | null;
+  macd: number | null;
+  macdSignal: number | null;
+  macdHistogram: number | null;
+  macdStatus: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNAVAILABLE';
+  smaCrossover: 'BULLISH_CROSS' | 'BEARISH_CROSS' | 'ABOVE' | 'BELOW' | 'UNAVAILABLE';
+  emaCrossover: 'BULLISH_CROSS' | 'BEARISH_CROSS' | 'ABOVE' | 'BELOW' | 'UNAVAILABLE';
+  bollingerUpper: number | null;
+  bollingerMiddle: number | null;
+  bollingerLower: number | null;
+  bollingerPosition: 'ABOVE_UPPER' | 'UPPER_HALF' | 'LOWER_HALF' | 'BELOW_LOWER' | 'UNAVAILABLE';
+  priceVsSma20: 'ABOVE' | 'BELOW' | 'UNAVAILABLE';
+  priceVsSma50: 'ABOVE' | 'BELOW' | 'UNAVAILABLE';
+  priceVsSma200: 'ABOVE' | 'BELOW' | 'UNAVAILABLE';
+  avgVolume20: number | null;
+  volumeVsAvg20: number | null;
+  high52Week: number | null;
+  low52Week: number | null;
+  pctFrom52WeekHigh: number | null;
+  pctFrom52WeekLow: number | null;
+  annualizedVolatilityPct: number | null;
+  candleCount: number;
+  calculatedFromInterval: '1D' | null;
+}
+
+export interface VerifiedFundamentalMetricsDto {
+  marketCapInr: number | null;
+  peRatio: number | null;
+  pbRatio: number | null;
+  epsInr: number | null;
+  roePct: number | null;
+  debtToEquity: number | null;
+  dividendYieldPct: number | null;
+  revenueGrowthPct: number | null;
+  profitGrowthPct: number | null;
+  asOf: string | null;
+  sourceName: string | null;
+}
+
+export interface ScreenerStockResultDto {
+  instrumentId: string;
+  exchange: ExchangeCode;
+  symbol: string;
+  companyName: string;
+  sector: string | null;
+  market: {
+    lastPrice: number | null;
+    previousClose: number | null;
+    change: number | null;
+    changePercent: number | null;
+    open: number | null;
+    high: number | null;
+    low: number | null;
+    volume: number | null;
+    turnover: number | null;
+    high52Week: number | null;
+    low52Week: number | null;
+    pctFrom52WeekHigh: number | null;
+    pctFrom52WeekLow: number | null;
+  };
+  technical: CalculatedTechnicalMetricsDto | null;
+  fundamentals: VerifiedFundamentalMetricsDto | null;
+  freshness: FeedFreshness;
+  provenance: MarketDataProvenanceDto;
+  dataLimitations: string[];
+}
+
+export interface ScreenerRunResponseDto {
+  items: ScreenerStockResultDto[];
+  pagination: {
+    page: number;
+    limit: number;
+    totalMatched: number;
+    totalPages: number;
+    totalCandidatesEvaluated: number;
+    maxCandidatesPerScan: number;
+  };
+  appliedQuery: {
+    exchangeScope: ScreenerExchangeScopeDto;
+    logic: ScreenerLogicDto;
+    filters: ScreenerFilterRuleDto[];
+    templateId: string | null;
+    sortBy: ScreenerSortFieldDto;
+    sortDir: 'asc' | 'desc';
+    searchQuery: string;
+  };
+  feedStatus: {
+    configured: boolean;
+    providerId: string | null;
+    providerName: string | null;
+    feedMode: DataFeedMode | 'UNCONFIGURED';
+    freshness: FeedFreshness;
+    lastUpdatedAt: string | null;
+    message: string;
+  };
+  fundamentalProviderStatus: FundamentalProviderStatusDto;
+  dataLimitations: string[];
+  nonAdvisoryDisclaimer: string;
+}
+
+export interface SavedScreenerDto {
+  id: string;
+  userId: string;
+  name: string;
+  description: string;
+  exchangeScope: ScreenerExchangeScopeDto;
+  logic: ScreenerLogicDto;
+  filters: ScreenerFilterRuleDto[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SavedScreenersListResponseDto {
+  savedScreeners: SavedScreenerDto[];
+  quota: {
+    tier: SubscriptionTier;
+    maxSavedScreeners: number;
+    remainingSavedScreeners: number;
+    maxScreenerFilters: number;
+  };
+}
+
+export interface StockComparisonPointDto {
+  date: string;
+  values: Record<string, number | null>;
+  rawCloses: Record<string, number | null>;
+}
+
+export interface StockComparisonItemDto {
+  instrumentId: string;
+  exchange: ExchangeCode;
+  symbol: string;
+  companyName: string;
+  available: boolean;
+  unavailableReason: string | null;
+  market: {
+    lastPrice: number | null;
+    change: number | null;
+    changePercent: number | null;
+    volume: number | null;
+    turnover: number | null;
+  };
+  performance: {
+    period: ComparisonPeriodDto;
+    periodReturnPct: number | null;
+    periodHigh: number | null;
+    periodLow: number | null;
+    startDate: string | null;
+    endDate: string | null;
+    candleCount: number;
+  };
+  risk: {
+    annualizedVolatilityPct: number | null;
+    maxDrawdownPct: number | null;
+  };
+  technical: CalculatedTechnicalMetricsDto | null;
+  fundamentals: VerifiedFundamentalMetricsDto | null;
+  freshness: FeedFreshness;
+  provenance: MarketDataProvenanceDto | null;
+  limitations: string[];
+}
+
+export interface StockComparisonResponseDto {
+  period: ComparisonPeriodDto;
+  items: StockComparisonItemDto[];
+  normalizedSeries: StockComparisonPointDto[];
+  alignment: {
+    comparableCount: number;
+    commonStartDate: string | null;
+    commonEndDate: string | null;
+    dateRangeMismatchWarning: string | null;
+  };
+  fundamentalProviderStatus: FundamentalProviderStatusDto;
+  nonAdvisoryDisclaimer: string;
+}
+
+// Phase 8 — AI Market Intelligence, Stock Research & News Intelligence DTOs
+export type MarketSessionPhaseDto =
+  | 'PRE_MARKET'
+  | 'REGULAR_SESSION'
+  | 'POST_MARKET'
+  | 'MARKET_HOLIDAY'
+  | 'MARKET_CLOSED';
+
+export interface EvidenceReferenceDto {
+  evidenceId: string;
+  sourceProvider: string;
+  instrumentId: string;
+  exchange: ExchangeCode | 'ALL';
+  dataType: string;
+  observationTimestamp: string;
+  feedMode: DataFeedMode | 'CALCULATED' | 'UNCONFIGURED';
+  isLive: boolean;
+  isDelayed: boolean;
+  candleDateRange: { from: string; to: string; count: number } | null;
+  freshness: FeedFreshness | 'CALCULATED';
+  summary: string;
+  verifiedNumbers: number[];
+}
+
+export interface AiServiceStatusDto {
+  aiProvider: {
+    providerId: string;
+    displayName: string;
+    configured: boolean;
+    operational: boolean;
+    modelId: string;
+    checkedAt: string;
+    message: string;
+  };
+  newsProvider: {
+    providerId: string;
+    displayName: string;
+    configured: boolean;
+  };
+  fundamentalProvider: FundamentalProviderStatusDto;
+  capabilities: {
+    dailyMarketSummary: boolean;
+    marketTrendAnalysis: boolean;
+    deterministicIntelligenceFeed: boolean;
+    stockResearchBasic: boolean;
+    stockResearchDetailed: boolean;
+    newsIntelligence: boolean;
+  };
+  config: {
+    timeoutMs: number;
+    maxRetries: number;
+    cacheTtlSeconds: number;
+  };
+  tierLimits: {
+    tier: SubscriptionTier;
+    maxDailyAiRequests: number;
+    maxAiResearchHistory: number;
+    detailedResearchAllowed: boolean;
+  };
+  disclaimer: string;
+}
+
+export interface IndexSummaryEntryDto {
+  indexCode: string;
+  exchange: ExchangeCode;
+  lastPrice: number | null;
+  change: number | null;
+  changePercent: number | null;
+  observation: string;
+  evidenceIds: string[];
+}
+
+export interface DailyMarketSummaryDto {
+  status: 'AVAILABLE' | 'INSUFFICIENT_DATA' | 'AI_NOT_CONFIGURED';
+  sessionPhase: MarketSessionPhaseDto;
+  sessionLabel: string;
+  istTimestamp: string;
+  headline: string;
+  executiveOverview: string;
+  indicesOverview: {
+    nifty50: IndexSummaryEntryDto | null;
+    sensex: IndexSummaryEntryDto | null;
+    bankNifty: IndexSummaryEntryDto | null;
+  };
+  marketBreadthContext: string;
+  sectorPerformanceContext: string;
+  volumeContext: string;
+  volatilityContext: string;
+  keyTechnicalMovements: Array<{
+    title: string;
+    detail: string;
+    evidenceIds: string[];
+  }>;
+  dataLimitations: string[];
+  evidenceSources: EvidenceReferenceDto[];
+  providerMeta: {
+    aiConfigured: boolean;
+    providerId: string;
+    modelId: string;
+    cached: boolean;
+    cacheExpiresAt: string | null;
+    generatedAt: string;
+  };
+  disclaimer: string;
+}
+
+export interface MarketTrendHorizonBlockDto {
+  horizon: 'SHORT_TERM' | 'MEDIUM_TERM' | 'LONG_TERM';
+  direction: 'UPTREND_BIAS' | 'DOWNTREND_BIAS' | 'SIDEWAYS_CONSOLIDATION' | 'INSUFFICIENT_DATA';
+  strength: 'STRONG' | 'MODERATE' | 'WEAK' | 'INSUFFICIENT_DATA';
+  explanation: string;
+  evidenceIds: string[];
+}
+
+export interface MarketTrendAnalysisDto {
+  status: 'AVAILABLE' | 'INSUFFICIENT_DATA' | 'AI_NOT_CONFIGURED';
+  exchangeScope: ScreenerExchangeScopeDto;
+  sessionPhase: MarketSessionPhaseDto;
+  istTimestamp: string;
+  trends: {
+    shortTerm: MarketTrendHorizonBlockDto;
+    mediumTerm: MarketTrendHorizonBlockDto;
+    longTerm: MarketTrendHorizonBlockDto;
+  };
+  momentumContext: string;
+  volatilityContext: string;
+  volumeBehavior: string;
+  technicalLevels: Array<{
+    instrumentId: string;
+    levelType: string;
+    value: number;
+    basis: string;
+    evidenceIds: string[];
+  }>;
+  dataLimitations: string[];
+  evidenceSources: EvidenceReferenceDto[];
+  providerMeta: {
+    aiConfigured: boolean;
+    providerId: string;
+    modelId: string;
+    cached: boolean;
+    cacheExpiresAt: string | null;
+    generatedAt: string;
+  };
+  disclaimer: string;
+}
+
+export interface MarketIntelligenceFeedItemDto {
+  id: string;
+  category: string;
+  exchange: ExchangeCode;
+  symbol: string;
+  companyName: string;
+  instrumentId: string;
+  headline: string;
+  deterministicFact: string;
+  aiExplanation: string | null;
+  severity: 'HIGH' | 'MEDIUM' | 'INFO';
+  observedAt: string;
+  feedMode: DataFeedMode | 'CALCULATED';
+  freshness: FeedFreshness;
+  evidenceIds: string[];
+  isAdvisory: false;
+}
+
+export interface MarketIntelligenceFeedResponseDto {
+  exchangeScope: ScreenerExchangeScopeDto;
+  sessionPhase: MarketSessionPhaseDto;
+  istTimestamp: string;
+  marketDataConfigured: boolean;
+  aiConfigured: boolean;
+  items: MarketIntelligenceFeedItemDto[];
+  evidenceSources: EvidenceReferenceDto[];
+  message: string;
+  disclaimer: string;
+}
+
+export type StockResearchDepthDto = 'BASIC' | 'DETAILED';
+
+export interface StockResearchSectionBlockDto {
+  status: 'AVAILABLE' | 'UNAVAILABLE' | 'INSUFFICIENT_DATA';
+  summary: string;
+  keyPoints: string[];
+  evidenceIds: string[];
+}
+
+export interface StockResearchReportDto {
+  historyId: string | null;
+  researchType: string;
+  depth: StockResearchDepthDto;
+  companyOverview: {
+    instrumentId: string;
+    exchange: ExchangeCode;
+    symbol: string;
+    companyName: string;
+    sector: string | null;
+    overviewText: string;
+    evidenceIds: string[];
+  };
+  currentDataSnapshot: {
+    lastPriceInr: number | null;
+    previousCloseInr: number | null;
+    changeInr: number | null;
+    changePercent: number | null;
+    openInr: number | null;
+    highInr: number | null;
+    lowInr: number | null;
+    volume: number | null;
+    high52WeekInr: number | null;
+    low52WeekInr: number | null;
+    feedMode: DataFeedMode | 'UNCONFIGURED';
+    freshness: FeedFreshness;
+    sourceName: string | null;
+    observationTimestamp: string | null;
+    evidenceIds: string[];
+  };
+  priceAndTrendAnalysis: StockResearchSectionBlockDto;
+  technicalIndicatorSummary: StockResearchSectionBlockDto & {
+    metrics: {
+      rsi14: number | null;
+      sma20: number | null;
+      sma50: number | null;
+      sma200: number | null;
+      ema20: number | null;
+      ema50: number | null;
+      macdStatus: string;
+      smaCrossover: string;
+      emaCrossover: string;
+      bollingerPosition: string;
+      candleCount: number;
+    };
+  };
+  momentumAnalysis: StockResearchSectionBlockDto;
+  volumeAnalysis: StockResearchSectionBlockDto;
+  volatilityContext: StockResearchSectionBlockDto & {
+    annualizedVolatilityPct: number | null;
+    maxDrawdownPct: number | null;
+  };
+  supportAndResistance: {
+    status: 'AVAILABLE' | 'UNAVAILABLE' | 'INSUFFICIENT_DATA';
+    summary: string;
+    levels: Array<{
+      type: 'SUPPORT' | 'RESISTANCE';
+      levelInr: number;
+      basis: string;
+      evidenceIds: string[];
+    }>;
+    evidenceIds: string[];
+  };
+  fundamentalOverview: StockResearchSectionBlockDto & {
+    providerConnected: boolean;
+    metrics: {
+      marketCapInr: number | null;
+      peRatio: number | null;
+      pbRatio: number | null;
+      epsInr: number | null;
+      roePct: number | null;
+      debtToEquity: number | null;
+      dividendYieldPct: number | null;
+      revenueGrowthPct: number | null;
+      profitGrowthPct: number | null;
+    };
+  };
+  strengthsAndWeaknesses: {
+    status: 'AVAILABLE' | 'INSUFFICIENT_DATA';
+    strengths: string[];
+    weaknesses: string[];
+    evidenceIds: string[];
+  };
+  keyRisks: {
+    items: string[];
+    evidenceIds: string[];
+  };
+  missingOrUnavailableInformation: string[];
+  researchSummary: {
+    summaryText: string;
+    evidenceIds: string[];
+  };
+  evidenceSources: EvidenceReferenceDto[];
+  generatedAt: string;
+  providerMeta: {
+    providerId: string;
+    modelId: string;
+    latencyMs: number;
+    tokenUsage: {
+      promptTokens: number;
+      completionTokens: number;
+      totalTokens: number;
+    };
+    tier: SubscriptionTier;
+    cached: boolean;
+  };
+  disclaimer: string;
+}
+
+export interface AiResearchHistoryItemDto {
+  id: string;
+  userId: string;
+  instrumentId: string;
+  exchange: ExchangeCode;
+  symbol: string;
+  researchType: string;
+  structuredResult: StockResearchReportDto;
+  providerId: string;
+  modelId: string;
+  evidenceMetadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface AiResearchHistoryListDto {
+  items: AiResearchHistoryItemDto[];
+  tier: SubscriptionTier;
+  maxHistoryLimit: number;
+}
+
+export interface AiUsageSummaryDto {
+  tier: SubscriptionTier;
+  dailyLimit: number;
+  dailyUsed: number;
+  dailyRemaining: number;
+  totalRequests: number;
+  totalTokensToday: number;
+  maxResearchHistory: number;
+  detailedResearchAllowed: boolean;
+  recentLogs: Array<{
+    id: string;
+    requestType: string;
+    providerId: string;
+    modelId: string;
+    totalTokens: number;
+    executionTimeMs: number;
+    status: string;
+    createdAt: string;
+  }>;
+  resetWindowUtc: string;
+  disclaimer: string;
+}
+
+export interface NewsArticleItemDto {
+  id: string;
+  headline: string;
+  summary: string;
+  sourceName: string;
+  sourceUrl: string;
+  publishedAt: string;
+  retrievedAt: string;
+  relatedInstruments: string[];
+  freshness: 'FRESH' | 'RECENT' | 'STALE';
+}
+
+export interface NewsIntelligenceResponseDto {
+  providerConfigured: boolean;
+  providerId: string;
+  providerName: string | null;
+  aiSummaryAvailable: boolean;
+  aiDigest: {
+    summary: string;
+    keyThemes: string[];
+    evidenceIds: string[];
+  } | null;
+  articles: NewsArticleItemDto[];
+  evidenceSources: EvidenceReferenceDto[];
+  message: string;
+  generatedAt: string;
+  disclaimer: string;
+}
+
+// Phase 9 — Advanced Risk Analysis & Investment Intelligence DTOs
+export type RiskLookbackPeriodDto = '1M' | '3M' | '6M' | '1Y';
+export type RiskAnalysisDepthDto = 'BASIC' | 'DETAILED';
+export type RiskReportTypeDto =
+  | 'STOCK_RISK'
+  | 'PORTFOLIO_RISK'
+  | 'CORRELATION_ANALYSIS'
+  | 'SCENARIO_STRESS';
+
+export type VolatilityClassificationCodeDto =
+  | 'LOW_HISTORICAL_VOLATILITY'
+  | 'MODERATE_HISTORICAL_VOLATILITY'
+  | 'HIGH_HISTORICAL_VOLATILITY'
+  | 'VERY_HIGH_HISTORICAL_VOLATILITY'
+  | 'INSUFFICIENT_DATA';
+
+export type ConcentrationRiskTierDto =
+  | 'LOW_CONCENTRATION'
+  | 'MODERATE_CONCENTRATION'
+  | 'HIGH_CONCENTRATION'
+  | 'VERY_HIGH_CONCENTRATION'
+  | 'UNAVAILABLE';
+
+export interface TransparentRiskClassificationDto {
+  code: VolatilityClassificationCodeDto;
+  label: string;
+  description: string;
+  basisMetric: 'ANNUALIZED_HISTORICAL_VOLATILITY_PCT';
+  observedValuePct: number | null;
+  observationPeriodDays: number;
+  sampleReturnCount: number;
+  thresholds: {
+    lowMaxPct: number;
+    moderateMaxPct: number;
+    highMaxPct: number;
+  };
+  methodology: string;
+  limitations: string[];
+}
+
+export interface DrawdownSeriesPointDto {
+  date: string;
+  closeValue: number;
+  runningPeak: number;
+  drawdownPct: number;
+}
+
+export interface RollingVolatilityPointDto {
+  date: string;
+  windowDays: number;
+  annualizedVolatilityPct: number;
+}
+
+export interface RiskCalculationMetadataDto {
+  calculatedAt: string;
+  lookbackPeriod: RiskLookbackPeriodDto;
+  effectiveLookbackDays: number;
+  annualizationFactor: 252;
+  dataFeedMode: DataFeedMode;
+  providerId: string;
+  freshness: FeedFreshness;
+  staleDataWarning: boolean;
+  stalenessDetails: string | null;
+  depth: RiskAnalysisDepthDto;
+  tier: SubscriptionTier;
+  cached: boolean;
+}
+
+export interface AiRiskExplanationBlockDto {
+  status: 'GENERATED' | 'UNCONFIGURED' | 'VALIDATION_FAILED' | 'NOT_REQUESTED' | 'QUOTA_EXCEEDED';
+  summary: string | null;
+  keyRiskDrivers: string[];
+  educationalContext: string[];
+  limitations: string[];
+  evidenceIdsUsed: string[];
+  providerId: string;
+  modelId: string;
+  generatedAt: string | null;
+  disclaimer: string;
+  message: string | null;
+}
+
+export interface RiskEngineStatusDto {
+  operational: true;
+  deterministicCalculationsReady: true;
+  marketDataProvider: {
+    providerId: string;
+    feedMode: DataFeedMode;
+    freshness: FeedFreshness;
+  };
+  aiExplainer: {
+    configured: boolean;
+    providerId: string;
+    modelId: string;
+    message: string;
+  };
+  thresholds: {
+    lowMaxPct: number;
+    moderateMaxPct: number;
+    highMaxPct: number;
+  };
+  bounds: {
+    correlationMinSamples: number;
+    scenarioMinPct: number;
+    scenarioMaxPct: number;
+  };
+  tier: SubscriptionTier;
+  entitlements: {
+    detailedRiskAnalysis: boolean;
+    correlationMatrixAccess: boolean;
+    maxComparisonInstruments: number;
+    maxScenarioShocks: number;
+    maxRiskLookbackDays: number;
+    maxRiskHistory: number;
+  };
+  disclaimer: string;
+}
+
+export interface StockRiskAnalysisReportDto {
+  reportType: 'STOCK_RISK';
+  instrument: {
+    instrumentId: string;
+    exchange: ExchangeCode;
+    symbol: string;
+    companyName: string;
+    sector: string | null;
+    lastPrice: number | null;
+    changePercent: number | null;
+    quoteTimestamp: string | null;
+  };
+  classification: TransparentRiskClassificationDto;
+  priceRisk: {
+    status: 'AVAILABLE' | 'INSUFFICIENT_DATA';
+    observationDays: number;
+    dailyReturnCount: number;
+    dailyVolatilityPct: number | null;
+    annualizedVolatilityPct: number | null;
+    downsideVolatilityAnnualizedPct: number | null;
+    maxDrawdownPct: number | null;
+    maxDrawdownPeakDate: string | null;
+    maxDrawdownTroughDate: string | null;
+    currentDrawdownFromPeakPct: number | null;
+    rollingVolatility20dLatestPct: number | null;
+    rollingVolatilitySeries: RollingVolatilityPointDto[];
+    drawdownSeries: DrawdownSeriesPointDto[];
+    returnDistribution: {
+      sampleSize: number;
+      meanDailyReturnPct: number | null;
+      medianDailyReturnPct: number | null;
+      minDailyReturnPct: number | null;
+      maxDailyReturnPct: number | null;
+      skewness: number | null;
+      percentile5DailyReturnPct: number | null;
+      positiveDays: number;
+      negativeDays: number;
+      flatDays: number;
+    } | null;
+    overnightGaps: {
+      evaluatedTransitions: number;
+      maxAbsOvernightGapPct: number | null;
+      maxAbsGapDate: string | null;
+      gapsOver2PctCount: number;
+      gapsOver5PctCount: number;
+      averageAbsGapPct: number | null;
+    } | null;
+  };
+  momentumTrendRisk: {
+    rsi14: number | null;
+    rsiZone: 'OVERBOUGHT_ZONE' | 'OVERSOLD_ZONE' | 'NEUTRAL_ZONE' | 'UNAVAILABLE';
+    sma20: number | null;
+    sma50: number | null;
+    ema20: number | null;
+    distanceFromSma20Pct: number | null;
+    distanceFromSma50Pct: number | null;
+    macdStatus: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNAVAILABLE';
+    bollingerPosition: 'ABOVE_UPPER' | 'UPPER_HALF' | 'LOWER_HALF' | 'BELOW_LOWER' | 'UNAVAILABLE';
+    volatilityExpansionRatio: number | null;
+    volatilityRegime: 'EXPANDING' | 'CONTRACTING' | 'STABLE' | 'UNAVAILABLE';
+    trendInstabilityScore: number | null;
+    trendStabilityLabel: 'STABLE_DIRECTION' | 'MODERATE_CHOP' | 'HIGH_CHOP' | 'UNAVAILABLE';
+    momentumDeteriorationFlag: boolean | null;
+    notes: string[];
+  };
+  liquidityVolumeRisk: {
+    status: 'AVAILABLE' | 'PARTIAL' | 'UNAVAILABLE';
+    volumeCoveragePct: number;
+    validVolumeDays: number;
+    averageDailyVolume: number | null;
+    latestVolume: number | null;
+    latestVolumeVsAvgRatio: number | null;
+    volumeConsistencyCv: number | null;
+    volumeConsistencyLabel: 'CONSISTENT_VOLUME' | 'MODERATE_VARIABILITY' | 'IRREGULAR_VOLUME' | 'UNAVAILABLE';
+    turnoverApproxInr: number | null;
+    bidAskSpreadAvailable: false;
+    orderBookDepthAvailable: false;
+    limitations: string[];
+  };
+  dataCoverage: {
+    candleCount: number;
+    startDate: string | null;
+    endDate: string | null;
+    missingOrInvalidBarsSkipped: number;
+    stalePriceFlag: boolean;
+    coverageNotes: string[];
+  };
+  provenance: MarketDataProvenanceDto | null;
+  evidenceReferences: EvidenceReferenceDto[];
+  calculationMetadata: RiskCalculationMetadataDto;
+  aiExplanation: AiRiskExplanationBlockDto;
+  disclaimer: string;
+  historyId?: string | null;
+}
+
+export interface PortfolioExposureAnalysisDto {
+  portfolioId: string;
+  portfolioName: string;
+  holdingCount: number;
+  pricedHoldingCount: number;
+  unpricedHoldingCount: number;
+  staleHoldingCount: number;
+  totalInvestedAmountInr: number;
+  totalCurrentEstimatedValueInr: number | null;
+  pricedCurrentEstimatedValueInr: number;
+  unpricedInvestedExposureInr: number;
+  unpricedExposurePctOfInvested: number;
+  totalUnrealizedPnlInr: number | null;
+  totalUnrealizedPnlPct: number | null;
+  valuationBasis: 'CURRENT_MARKET_VALUE' | 'MIXED_WITH_COST_FALLBACK' | 'COST_BASIS_ONLY';
+  valuationComplete: boolean;
+  dataCoveragePct: number;
+  concentration: {
+    largestHoldingSymbol: string | null;
+    largestHoldingPct: number | null;
+    top5HoldingsPct: number | null;
+    hhiScore: number | null;
+    effectiveNumberOfHoldings: number | null;
+    concentrationTier: ConcentrationRiskTierDto;
+    concentrationLabel: string;
+    concentrationDescription: string;
+  };
+  holdingAllocations: Array<{
+    holdingId: string;
+    instrumentId: string;
+    exchange: ExchangeCode;
+    symbol: string;
+    sector: string;
+    sectorSource: 'HOLDING_RECORD' | 'INSTRUMENT_MASTER' | 'UNCLASSIFIED';
+    quantity: number;
+    averagePurchasePriceInr: number;
+    investedAmountInr: number;
+    currentPriceInr: number | null;
+    currentEstimatedValueInr: number | null;
+    unrealizedPnlInr: number | null;
+    unrealizedPnlPct: number | null;
+    allocationBasis: 'CURRENT_MARKET_VALUE' | 'COST_BASIS_FALLBACK';
+    allocationPct: number;
+    priceFreshness: FeedFreshness | 'MISSING';
+    stalePriceFlag: boolean;
+    missingPriceFlag: boolean;
+  }>;
+  sectorAllocations: Array<{
+    label: string;
+    holdingCount: number;
+    investedAmountInr: number;
+    currentEstimatedValueInr: number | null;
+    allocationPct: number;
+    verifiedClassification: boolean;
+  }>;
+  exchangeAllocations: Array<{
+    label: string;
+    holdingCount: number;
+    investedAmountInr: number;
+    currentEstimatedValueInr: number | null;
+    allocationPct: number;
+    verifiedClassification: boolean;
+  }>;
+  missingPriceHoldings: Array<{
+    holdingId: string;
+    exchange: ExchangeCode;
+    symbol: string;
+    investedAmountInr: number;
+    reason: string;
+  }>;
+  stalePriceHoldings: Array<{
+    holdingId: string;
+    exchange: ExchangeCode;
+    symbol: string;
+    quoteTimestamp: string | null;
+    freshness: FeedFreshness;
+  }>;
+  assumptionsAndLimitations: string[];
+}
+
+export interface CorrelationMatrixResultDto {
+  status: 'AVAILABLE' | 'INSUFFICIENT_DATA' | 'TIER_RESTRICTED';
+  minRequiredSamples: number;
+  alignedTradingDays: number;
+  startDate: string | null;
+  endDate: string | null;
+  instruments: Array<{
+    instrumentId: string;
+    exchange: ExchangeCode;
+    symbol: string;
+    sampleCount: number;
+  }>;
+  matrix: Array<Array<number | null>>;
+  highCorrelationPairs: Array<{
+    instrumentA: string;
+    instrumentB: string;
+    correlation: number;
+    alignedObservations: number;
+    strengthLabel: string;
+  }>;
+  negativeCorrelationPairs: Array<{
+    instrumentA: string;
+    instrumentB: string;
+    correlation: number;
+    alignedObservations: number;
+    strengthLabel: string;
+  }>;
+  correlatedClusters: Array<{
+    clusterId: string;
+    instruments: string[];
+    averagePairwiseCorrelation: number;
+    description: string;
+  }>;
+  averagePairwiseCorrelation: number | null;
+  limitations: string[];
+}
+
+export interface PortfolioRiskAnalysisReportDto {
+  reportType: 'PORTFOLIO_RISK';
+  portfolioId: string;
+  portfolioName: string;
+  exposure: PortfolioExposureAnalysisDto;
+  historicalRisk: {
+    status: 'AVAILABLE' | 'INSUFFICIENT_DATA';
+    alignedTradingDays: number;
+    coveredHoldingCount: number;
+    totalHoldingCount: number;
+    coveredWeightPct: number;
+    startDate: string | null;
+    endDate: string | null;
+    dailyVolatilityPct: number | null;
+    annualizedVolatilityPct: number | null;
+    downsideVolatilityAnnualizedPct: number | null;
+    maxDrawdownPct: number | null;
+    maxDrawdownPeakDate: string | null;
+    maxDrawdownTroughDate: string | null;
+    currentDrawdownFromPeakPct: number | null;
+    rollingVolatility20dLatestPct: number | null;
+    rollingVolatilitySeries: RollingVolatilityPointDto[];
+    drawdownSeries: DrawdownSeriesPointDto[];
+    worstDailyPeriods: Array<{ date: string; portfolioReturnPct: number }>;
+    classification: TransparentRiskClassificationDto;
+    assumptions: string[];
+    limitations: string[];
+  };
+  correlation: CorrelationMatrixResultDto;
+  evidenceReferences: EvidenceReferenceDto[];
+  calculationMetadata: RiskCalculationMetadataDto;
+  aiExplanation: AiRiskExplanationBlockDto;
+  disclaimer: string;
+  historyId?: string | null;
+}
+
+export interface StandaloneCorrelationReportDto {
+  reportType: 'CORRELATION_ANALYSIS';
+  correlation: CorrelationMatrixResultDto;
+  evidenceReferences: EvidenceReferenceDto[];
+  calculationMetadata: RiskCalculationMetadataDto;
+  aiExplanation: AiRiskExplanationBlockDto;
+  disclaimer: string;
+  historyId?: string | null;
+}
+
+export type ScenarioTypeDto =
+  | 'BROAD_MARKET_DECLINE'
+  | 'SECTOR_DECLINE'
+  | 'INDIVIDUAL_HOLDING_SHOCK'
+  | 'VOLATILITY_EXPANSION'
+  | 'MULTI_HOLDING_SHOCK'
+  | 'CONCENTRATION_STRESS';
+
+export interface ScenarioShockInputDto {
+  targetType: 'ALL' | 'SECTOR' | 'HOLDING';
+  targetKey?: string;
+  shockPct: number;
+}
+
+export interface ScenarioStressReportDto {
+  reportType: 'SCENARIO_STRESS';
+  hypotheticalBanner: string;
+  portfolioId: string;
+  portfolioName: string;
+  scenarioType: ScenarioTypeDto;
+  scenarioName: string;
+  appliedShocks: ScenarioShockInputDto[];
+  volatilityExpansionPreview: {
+    baseAnnualizedVolatilityPct: number | null;
+    multiplier: number;
+    hypotheticalExpandedVolatilityPct: number | null;
+    note: string;
+  } | null;
+  summary: {
+    valuedHoldingCount: number;
+    unpricedExcludedCount: number;
+    baseValuedPortfolioInr: number;
+    stressedValuedPortfolioInr: number;
+    totalImpactInr: number;
+    totalImpactPct: number | null;
+    largestImpactedHolding: {
+      instrumentId: string;
+      impactInr: number;
+      assumedShockPct: number;
+    } | null;
+  };
+  holdingImpacts: Array<{
+    holdingId: string;
+    instrumentId: string;
+    exchange: ExchangeCode;
+    symbol: string;
+    sector: string;
+    quantity: number;
+    basePriceInr: number;
+    assumedShockPct: number;
+    stressedPriceInr: number;
+    baseValueInr: number;
+    stressedValueInr: number;
+    impactInr: number;
+    impactPctOfHolding: number;
+    contributionToPortfolioImpactPct: number | null;
+  }>;
+  unpricedHoldingsExcluded: Array<{
+    holdingId: string;
+    instrumentId: string;
+    investedAmountInr: number;
+    reason: string;
+  }>;
+  assumptions: string[];
+  limitations: string[];
+  evidenceReferences: EvidenceReferenceDto[];
+  calculationMetadata: RiskCalculationMetadataDto;
+  aiExplanation: AiRiskExplanationBlockDto;
+  disclaimer: string;
+  historyId?: string | null;
+}
+
+export interface RiskHistoryListItemDto {
+  id: string;
+  reportType: RiskReportTypeDto;
+  title: string;
+  subjectKey: string;
+  portfolioId: string | null;
+  summaryMetrics: Record<string, unknown>;
+  calculationMetadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface RiskHistoryDetailDto extends RiskHistoryListItemDto {
+  userId: string;
+  fullReport:
+    | StockRiskAnalysisReportDto
+    | PortfolioRiskAnalysisReportDto
+    | StandaloneCorrelationReportDto
+    | ScenarioStressReportDto;
+}
+
+// Phase 10 — Advanced Portfolio Intelligence & Performance Tracking DTOs
+export type PortfolioAnalyticsPeriodDto = '1M' | '3M' | '6M' | '1Y' | 'ALL';
+export type PortfolioBenchmarkCodeDto = 'NIFTY50' | 'SENSEX' | 'BANKNIFTY';
+export type PortfolioTransactionTypeDto =
+  | 'MANUAL_BUY_RECORD'
+  | 'MANUAL_SELL_RECORD'
+  | 'DIVIDEND_RECORD'
+  | 'BONUS_RECORD'
+  | 'SPLIT_ADJUSTMENT'
+  | 'OTHER_ADJUSTMENT';
+
+export type PortfolioAlertTypeDto =
+  | 'HOLDING_PCT_MOVE'
+  | 'HOLDING_PRICE_ABOVE'
+  | 'HOLDING_PRICE_BELOW'
+  | 'PORTFOLIO_VALUE_CHANGE_PCT'
+  | 'CONCENTRATION_THRESHOLD'
+  | 'DATA_STALE_OR_UNAVAILABLE';
+
+export interface PortfolioTransactionDto {
+  id: string;
+  portfolioId: string;
+  userId: string;
+  entryType: PortfolioTransactionTypeDto;
+  entryDate: string;
+  exchange: ExchangeCode;
+  symbol: string;
+  quantity: number;
+  recordedPriceInr: string;
+  chargesInr: string;
+  cashAmountInr: string | null;
+  splitRatio: number | null;
+  notes: string;
+  referenceKey: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PortfolioLedgerSummaryDto {
+  costBasisMethod: 'WEIGHTED_AVERAGE';
+  transactionCount: number;
+  totalRealizedPnlInr: number;
+  totalDividendIncomeInr: number;
+  totalChargesInr: number;
+  totalOtherAdjustmentsInr: number;
+  totalBuyCostInr: number;
+  totalSellProceedsInr: number;
+  corporateActionCount: number;
+  historyComplete: boolean;
+  warnings: string[];
+}
+
+export interface PortfolioTransactionsListResponseDto {
+  portfolioId: string;
+  transactions: PortfolioTransactionDto[];
+  totalCount: number;
+  ledgerSummary: PortfolioLedgerSummaryDto;
+  quota: {
+    limit: number;
+    remaining: number;
+  };
+  trackingPolicy: string;
+  disclaimer: string;
+}
+
+export interface PortfolioHoldingPerformanceDetailDto {
+  holdingId: string;
+  instrumentId: string;
+  exchange: ExchangeCode;
+  symbol: string;
+  sector: string;
+  tags: string[];
+  quantity: number;
+  averagePurchasePriceInr: number;
+  investedAmountInr: number;
+  currentPriceInr: number | null;
+  dayChangePct: number | null;
+  currentEstimatedValueInr: number | null;
+  unrealizedPnlInr: number | null;
+  unrealizedPnlPct: number | null;
+  realizedPnlInr: number;
+  dividendIncomeInr: number;
+  chargesInr: number;
+  totalGainLossInr: number | null;
+  totalReturnPct: number | null;
+  allocationPct: number;
+  allocationBasis: 'CURRENT_MARKET_VALUE' | 'COST_BASIS_FALLBACK';
+  priceFreshness: FeedFreshness | 'MISSING';
+  stalePriceFlag: boolean;
+  missingPriceFlag: boolean;
+  purchaseDate: string;
+  notes: string;
+  quoteTimestamp: string | null;
+}
+
+export interface PortfolioReturnMetricDto {
+  valuePct: number | null;
+  status: 'CALCULATED' | 'INSUFFICIENT_DATA' | 'UNAVAILABLE';
+  method: string;
+  reason: string | null;
+  annualizedPct?: number | null;
+  annualizationNote?: string | null;
+}
+
+export interface PortfolioDailyPointDto {
+  date: string;
+  estimatedValueInr: number;
+  dailyReturnPct: number;
+  cumulativeReturnPct: number;
+  normalizedIndex: number;
+  externalCashFlowInr: number;
+}
+
+export interface PortfolioMonthlyPointDto {
+  month: string;
+  returnPct: number;
+  tradingDays: number;
+  startValueInr: number;
+  endValueInr: number;
+}
+
+export interface PortfolioPerformanceReportDto {
+  portfolio: {
+    id: string;
+    userId: string;
+    name: string;
+    description?: string;
+    currency: 'INR';
+    trackingMode: 'MANUAL_HOLDINGS_ONLY';
+    createdAt: string;
+    updatedAt: string;
+  };
+  period: PortfolioAnalyticsPeriodDto;
+  valuedAt: string;
+  trackingPolicy: 'MANUAL_TRACKING_ONLY';
+  summary: {
+    holdingCount: number;
+    pricedHoldingCount: number;
+    unpricedHoldingCount: number;
+    staleHoldingCount: number;
+    transactionCount: number;
+    investedCapitalInr: number;
+    estimatedMarketValueInr: number | null;
+    pricedMarketValueInr: number;
+    unpricedInvestedExposureInr: number;
+    unrealizedPnlInr: number | null;
+    unrealizedPnlPct: number | null;
+    realizedPnlInr: number;
+    dividendIncomeInr: number;
+    totalChargesInr: number;
+    otherAdjustmentsInr: number;
+    totalGainLossInr: number | null;
+    simpleReturnPct: number | null;
+    valuationComplete: boolean;
+    dataCoveragePct: number;
+  };
+  returnMetrics: {
+    simpleReturn: PortfolioReturnMetricDto;
+    timeWeightedReturn: PortfolioReturnMetricDto;
+    moneyWeightedReturnXirr: PortfolioReturnMetricDto;
+  };
+  holdings: PortfolioHoldingPerformanceDetailDto[];
+  topPerformers: PortfolioHoldingPerformanceDetailDto[];
+  worstPerformers: PortfolioHoldingPerformanceDetailDto[];
+  ledgerSummary: PortfolioLedgerSummaryDto;
+  dailySeries: PortfolioDailyPointDto[];
+  monthlyReturns: PortfolioMonthlyPointDto[];
+  historicalCoverage: {
+    status: 'COMPLETE' | 'PARTIAL' | 'INSUFFICIENT_DATA' | 'UNAVAILABLE';
+    alignedTradingDays: number;
+    startDate: string | null;
+    endDate: string | null;
+    missingSymbols: string[];
+    limitations: string[];
+  };
+  allocation: PortfolioExposureAnalysisDto;
+  freshness: {
+    overallStatus: 'FRESH' | 'DELAYED' | 'STALE' | 'PARTIAL' | 'UNAVAILABLE';
+    providerNames: string[];
+    latestMarketTimestamp: string | null;
+    staleSymbols: string[];
+    missingSymbols: string[];
+  };
+  assumptionsAndLimitations: string[];
+  disclaimer: string;
+}
+
+export interface PortfolioBenchmarkComparisonDto {
+  portfolioId: string;
+  portfolioName: string;
+  period: PortfolioAnalyticsPeriodDto;
+  benchmarkCode: PortfolioBenchmarkCodeDto;
+  benchmarkLabel: string;
+  benchmarkExchange: ExchangeCode;
+  benchmarkSymbol: string;
+  status:
+    | 'CALCULATED'
+    | 'BENCHMARK_UNAVAILABLE'
+    | 'PORTFOLIO_HISTORY_UNAVAILABLE'
+    | 'INSUFFICIENT_OVERLAP';
+  reason: string | null;
+  alignedTradingDays: number;
+  startDate: string | null;
+  endDate: string | null;
+  portfolioReturnPct: number | null;
+  benchmarkReturnPct: number | null;
+  relativeDifferencePctPoints: number | null;
+  series: Array<{
+    date: string;
+    portfolioNormalized: number;
+    benchmarkNormalized: number;
+    portfolioCumulativePct: number;
+    benchmarkCumulativePct: number;
+    spreadPctPoints: number;
+  }>;
+  benchmarkProvenance: MarketDataProvenanceDto | null;
+  assumptionsAndLimitations: string[];
+  disclaimer: string;
+  computedAt: string;
+}
+
+export interface PortfolioAlertRuleDto {
+  id: string;
+  portfolioId: string;
+  userId: string;
+  alertType: PortfolioAlertTypeDto;
+  exchange: ExchangeCode | null;
+  symbol: string | null;
+  thresholdValue: number;
+  cooldownMinutes: number;
+  isActive: boolean;
+  notes: string;
+  lastTriggeredAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PortfolioAlertEventDto {
+  id: string;
+  ruleId: string;
+  portfolioId: string;
+  userId: string;
+  alertType: PortfolioAlertTypeDto;
+  dedupeKey: string;
+  severity: 'INFO' | 'WARNING';
+  title: string;
+  message: string;
+  observedValue: number | null;
+  thresholdValue: number;
+  dataFreshness: string;
+  acknowledgedAt: string | null;
+  triggeredAt: string;
+}
+
+export interface PortfolioAlertsResponseDto {
+  portfolioId: string;
+  rules: PortfolioAlertRuleDto[];
+  events: PortfolioAlertEventDto[];
+  quota: {
+    limit: number;
+    remaining: number;
+  };
+  evaluationArchitecture: string;
+  disclaimer: string;
+}
+
+export interface PortfolioAlertEvaluationResponseDto {
+  portfolioId: string;
+  evaluatedAt: string;
+  rulesEvaluated: number;
+  newEventsCreated: number;
+  suppressedByCooldownOrDedupe: number;
+  skippedInsufficientData: number;
+  rules: PortfolioAlertRuleDto[];
+  recentEvents: PortfolioAlertEventDto[];
+  newlyTriggeredEvents: PortfolioAlertEventDto[];
+  disclaimer: string;
+}
+
+export interface PortfolioAiExplanationResponseDto {
+  status: 'AVAILABLE' | 'UNCONFIGURED' | 'PROVIDER_UNAVAILABLE' | 'INSUFFICIENT_DATA';
+  providerId: string;
+  modelId: string;
+  portfolioId: string;
+  generatedAt: string;
+  disclaimer: string;
+  summary: string | null;
+  performanceDrivers: string[];
+  concentrationAndExposureNotes: string[];
+  dataLimitationsAndCaveats: string[];
+  educationalTakeaways: string[];
+  citedMetrics: Array<{ label: string; value: string }>;
+  reason: string | null;
+  evidenceSummary: {
+    holdingCount: number;
+    pricedHoldingCount: number;
+    valuationComplete: boolean;
+    dataCoveragePct: number;
+    hasTransactions: boolean;
+  };
 }

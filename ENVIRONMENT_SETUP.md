@@ -27,6 +27,10 @@ cp .env.example .env
   - Resilience & Freshness: `MARKET_DATA_CACHE_TTL` (`60`), `MARKET_DATA_TIMEOUT_MS` (`8000`), `MARKET_DATA_RATE_LIMIT` (`55`), `MARKET_DATA_FRESH_THRESHOLD_SECONDS` (`60`), `MARKET_DATA_STALE_THRESHOLD_SECONDS` (`1800`).
   - Exchange Calendar: `MARKET_DATA_NSE_HOLIDAYS`, `MARKET_DATA_BSE_HOLIDAYS`, `MARKET_DATA_SPECIAL_SESSIONS`.
   - Adapter Credentials (server-side only): `TWELVEDATA_API_KEY`, `KITE_API_KEY`/`KITE_API_SECRET`/`KITE_ACCESS_TOKEN`, `UPSTOX_API_KEY`/`UPSTOX_API_SECRET`/`UPSTOX_ACCESS_TOKEN`.
+- **Advanced Stock Charts (Phase 6)**:
+  - Uses official `lightweight-charts` (`^5.4.0`, Apache-2.0) rendered client-side strictly from verified `/api/v1/market/history/:exchange/:symbol` responses.
+  - No additional chart API key is required; configuring any verified Phase 5 market data provider (`twelvedata-delayed`, `kite-connect`, or `upstox-v2`) automatically unlocks historical OHLCV rendering for that provider's supported intervals.
+  - When `MARKET_DATA_PROVIDER=unconfigured`, `#/stock-charts` intentionally displays `"Chart data unavailable — configure a verified market data provider."` and renders zero synthetic bars.
 - **Subscription Plans & Billing (Software Fees Only)**:
   - `SUBSCRIPTION_CURRENCY` (`INR`)
   - `SUBSCRIPTION_PAID_MONTHLY_INR` / `SUBSCRIPTION_PAID_ANNUAL_INR` (leave blank until commercial pricing is finalized; never hardcoded)

@@ -53,3 +53,58 @@ Located under `backend/providers/market_data/`:
 
 - Server-side credentials remain strictly inside `process.env` and are never exposed in client bundles or `/api/v1/market/providers/status` responses.
 - **Graceful Fallback**: If an upstream provider is unconfigured, throttled (`429`), or unreachable, Watchlist CRUD and Manual Portfolio Tracking remain operational while market-dependent valuations remain `null` and stale cached snapshots carry explicit `STALE` banners.
+
+---
+
+## 5. Charting Interval Capabilities, Volume Integrity & Provenance (Phase 6)
+
+- **Honest Per-Provider Interval Support**: Every market data adapter declares `supportedIntervals` in `ProviderCapabilities` (exposed via `/api/v1/market/providers/status`). `MarketDataService.getHistoricalCandles()` rejects unsupported intervals with HTTP `501 CAPABILITY_NOT_SUPPORTED` rather than fabricating or resampling synthetic bars—even for Paid users:
+  - **Twelve Data (`twelvedata-delayed`)**: `1m`, `5m`, `15m`, `30m`, `1h`, `4h`, `1D`, `1W`, `1M`
+  - **Zerodha Kite Connect (`kite-connect`)**: `1m`, `5m`, `15m`, `30m`, `1h`, `1D`, `1W`, `1M` (`4h` rejected with `501`)
+  - **Upstox v2 (`upstox-v2`)**: Native `1m`, `30m`, `1D`, `1W`, `1M` (`5m`, `15m`, `1h`, `4h` rejected with `501`)
+  - **Unconfigured (`unconfigured`)**: `[]` (HTTP `503 PROVIDER_NOT_CONFIGURED`; chart UI displays `"Chart data unavailable — configure a verified market data provider."`)
+- **Nullable Volume Preservation**: Historical candles store `volume: number | null`. When an upstream vendor omits volume for a bar or index, it remains `null` end-to-end; the Volume pane omits missing bars rather than fabricating `0`, and VWAP honestly reports `unavailable` when verified volume is missing or zero.
+- **No Live Labeling for Delayed/Historical Charts**: Charts backed by `DELAYED` or `HISTORICAL` provenance never display a `LIVE` badge; stale candle series surface an explicit `STALE` alert banner with the last verified IST timestamp.
+- **Non-Advisory Technical Indicators & Drawings**: All computed indicators (SMA, EMA, VWAP, RSI, MACD, Bollinger Bands) and session-local user drawings are descriptive visualizations of historical OHLCV data—never predictions or automatic buy/sell recommendations.
+
+---
+
+## 6. Stock Screener, Fundamental Feeds & Comparison Integrity (Phase 7)
+
+- **Three Explicitly Separated Data Layers**:
+  1. **Raw Market Data**: Verified exchange quotes (`lastPrice`, `changePercent`, `volume`, `turnover`, `marketCap`, `high52Week`, `low52Week`) supplied directly by the active NSE/BSE `MarketDataProvider` with `MarketDataProvenance` and `freshness`.
+  2. **Calculated Technical Signals**: Deterministic server-side metrics derived exclusively from verified daily OHLCV history (`rsi14`, `sma20`/`50`/`200`, `ema12`/`20`/`26`/`50`, `smaCrossover`, `emaCrossover`, `macdStatus`, `bollingerPosition`, `volumeRatio`, `volatilityAnnualizedPct`, `maxDrawdownPct`). UI badges and table headers distinguish calculated signals from raw vendor quotes.
+  3. **Verified Fundamental Data**: Strictly separated behind `FundamentalDataProvider` (`P/E`, `P/B`, `EPS`, `ROE`, `Debt/Equity`, `Dividend Yield`, `Revenue Growth`, `Profit Growth`). Until an authorized fundamental vendor is connected, `UnconfiguredFundamentalDataProvider` returns `configured: false`, fundamental fields remain `null`, and the UI explicitly states that fundamental screening is not connected.
+- **Missing Data Is Never Zero**: In `ScreenerService.evaluateFilterRule()`, any `null` or `undefined` metric immediately fails numeric/boolean/enum filters (`false`) rather than being coerced to `0`. During sorting, missing (`null`) values are always placed after verified rows regardless of ascending/descending direction.
+- **Honest Empty & Unconfigured States**: When the market data provider is unconfigured, returns zero verified instruments, or lacks sufficient daily candles for an indicator (e.g., fewer than 15 candles for RSI-14 or 50 for SMA crossover), the screener returns honest empty results and explicit warnings instead of synthesizing rows or metrics.
+- **Comparison Date-Range Disclosure**: `POST /api/v1/stocks/compare` aligns multi-stock normalized `% Return` curves on verified overlapping trading dates and surfaces explicit `dateAlignmentWarning` notices whenever instruments have mismatched historical start/end dates or missing history.
+- **CSV Export Provenance & Safety**: Client-side CSV exports (`src/utils/screenerCsv.ts`) export only verified rows currently returned by the backend, include provider/feed-mode/timestamp header metadata, format missing fields as `"Unavailable"`, and neutralize spreadsheet formula prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`).
+
+---
+
+## 9. AI Market Intelligence Evidence & News Policy (Phase 8)
+
+- **Strict Evidence Grounding**: Every AI-synthesized market summary, trend report, stock research report, and news digest is generated strictly from a server-assembled `EvidenceBundle` derived from verified Phase 5–7 quotes, historical OHLCV candles, calculated technical indicators, connected fundamentals, and validated news records.
+- **Provenance Preservation & No Fake Live Labels**: AI evidence drawers display source provider, feed mode (`LIVE` / `DELAYED` / `HISTORICAL` / `CALCULATED`), freshness, and observation timestamps. Delayed or historical data is never described as real-time.
+- **Post-Generation Anti-Hallucination Validation**: `ai.evidence-validator.ts` verifies that all cited `evidenceIds` exist in the bundle, blocks unsupported numerical claims not present in the verified number pool, rejects fabricated fundamental metrics when no fundamental provider is connected, and rejects future timestamps or unknown exchange symbols.
+- **Unconfigured AI & News Honesty**: When `GEMINI_API_KEY` (or another configured `AI_PROVIDER`) is absent, the platform fails closed with `AI_NOT_CONFIGURED` and never fabricates synthetic AI research prose. When `NEWS_PROVIDER` is unconfigured, `UnconfiguredNewsProvider` returns an empty verified list with an explicit `"News provider not connected"` notice—unauthorized web scraping and invented headlines are strictly prohibited.
+- **Freshness-Based Caching**: AI summaries and stock research responses are cached by underlying evidence `dataFingerprint` + TTL (`AI_CACHE_TTL_SECONDS`) so stale cached narratives automatically invalidate whenever verified market data changes.
+
+---
+
+## 10. Risk Analysis Data Integrity & Alignment Policy (Phase 9)
+
+- **Verified OHLCV & IST Date Alignment**: All Phase 9 deterministic risk calculations (`backend/services/risk/*`) consume verified Phase 5 daily OHLCV bars normalized to IST (`Asia/Kolkata`) trading dates (`risk.normalization.ts`). Duplicate bars on the same trading date are deduplicated deterministically and invalid/non-positive closes are discarded rather than repaired with synthetic prices.
+- **Minimum Sample Enforcement & Null Integrity**: Volatility, downside volatility, drawdown, and pairwise Pearson correlations require minimum verified trading-day overlap (`RISK_CORRELATION_MIN_SAMPLES`, default `20`). Whenever history is missing, unconfigured, or below minimum sample thresholds, numeric outputs remain strictly `null` with `INSUFFICIENT_DATA` classification—never coerced to `0` or interpolated with synthetic candles.
+- **Missing & Stale Portfolio Price Transparency**: In manual portfolio exposure and hypothetical scenario stress tests, holdings lacking a verified market quote remain unpriced (`null` valuation) and are explicitly itemized in `missingPriceHoldings` / `excludedHoldings` rather than silently valued at `0` or average buy price. Stale quotes (`STALE` freshness) are explicitly flagged in `stalePriceHoldings`.
+- **Explicit Order-Book & Spread Unavailability**: Because connected Phase 5 providers supply quotes and OHLCV bars rather than Level-2 order books, stock liquidity risk reports explicitly return `bidAskSpreadAvailable: false` and `orderBookDepthAvailable: false` alongside verified volume/turnover metrics when present.
+
+---
+
+## 11. Manual Portfolio Performance, Benchmark Alignment & Alert Data Policy (Phase 10)
+
+- **Analytical Estimates vs. Custodial Balances**: Portfolio market values, daily P&L, unrealized/realized P&L, TWR, and XIRR (`backend/services/portfolio/*`) are strictly analytical estimates computed from manually recorded quantities/cost basis and verified Phase 5 NSE/BSE market feeds. They are never presented as brokerage account or depository balances.
+- **No Zero Coercion for Missing Quotes**: If one or more holdings in a manually tracked portfolio lack a verified quote, individual unpriced valuations and aggregate `estimatedMarketValueInr` / `unrealizedPnlInr` remain strictly `null` with `missingSymbols` disclosed explicitly. Historical curves never forward-fill missing exchange sessions or fabricate missing daily candles.
+- **Exact IST Benchmark Overlap**: Benchmark comparison (`NIFTY 50`, `SENSEX`, `BANK NIFTY`) aligns portfolio daily returns with verified benchmark daily OHLCV bars strictly on overlapping IST trading dates (`portfolio.benchmark.ts`). When the active market data provider cannot supply verified benchmark candles or fewer than 2 overlapping trading dates exist, the API returns explicit `BENCHMARK_UNAVAILABLE` or `INSUFFICIENT_OVERLAP` status without synthesizing index levels.
+- **Alert Freshness Honesty**: Informational alert rules (`portfolio.alerts.ts`) evaluate only verified latest quotes and computed exposure metrics; when quotes are stale or unavailable, price-based rules record `insufficientData` instead of firing false triggers, while `DATA_STALE_OR_UNAVAILABLE` explicitly alerts the user to feed degradation.
+

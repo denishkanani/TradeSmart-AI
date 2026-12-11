@@ -12,6 +12,7 @@ export type NavRouteId =
   | 'stock-screener'
   | 'watchlist'
   | 'portfolio'
+  | 'risk-analysis'
   | 'plans-pricing'
   | 'daily-reports'
   | 'notifications'
@@ -43,6 +44,7 @@ export interface NavItemDefinition {
     | 'Bell'
     | 'Settings'
     | 'Scale'
+    | 'ShieldAlert'
     | 'HelpCircle';
 }
 
@@ -87,18 +89,18 @@ export const NAVIGATION_ITEMS: NavItemDefinition[] = [
     id: 'ai-intelligence',
     label: 'AI Market Intelligence',
     group: 'markets',
-    tierAccess: 'PAID',
-    targetPhase: 'Phase 4',
-    description: 'Paid-tier AI market synthesis, scenario analysis, and volatility commentary.',
+    tierAccess: 'BOTH',
+    targetPhase: 'Phase 8 Active',
+    description: 'Evidence-grounded daily NSE/BSE market summaries, trend intelligence, and 16-section AI stock research.',
     iconName: 'BrainCircuit',
   },
   {
     id: 'stock-screener',
     label: 'Stock Screener',
     group: 'markets',
-    tierAccess: 'PAID',
-    targetPhase: 'Phase 3',
-    description: 'Paid-tier NSE & BSE multi-factor screener across technical, fundamental, and volatility filters.',
+    tierAccess: 'BOTH',
+    targetPhase: 'Phase 7 Active',
+    description: 'NSE & BSE multi-factor stock screener, 10 prebuilt screens, saved screens, and side-by-side comparison.',
     iconName: 'SlidersHorizontal',
   },
   {
@@ -106,8 +108,8 @@ export const NAVIGATION_ITEMS: NavItemDefinition[] = [
     label: 'Watchlist',
     group: 'portfolio',
     tierAccess: 'BOTH',
-    targetPhase: 'Phase 3+',
-    description: 'Limited watchlists on Free tier; expanded symbol watchlists and custom filters on Paid tier.',
+    targetPhase: 'Phase 7 Active',
+    description: 'Watchlist intelligence with sorting, search, custom notes, verified provenance quotes, and quick comparison.',
     iconName: 'Bookmark',
   },
   {
@@ -118,6 +120,15 @@ export const NAVIGATION_ITEMS: NavItemDefinition[] = [
     targetPhase: 'Phase 3+',
     description: 'Manual holding tracking (symbol, qty, avg price, date, notes). No fund custody or trade execution.',
     iconName: 'Briefcase',
+  },
+  {
+    id: 'risk-analysis',
+    label: 'Risk Analysis',
+    group: 'portfolio',
+    tierAccess: 'BOTH',
+    targetPhase: 'Phase 9 Active',
+    description: 'Deterministic stock & portfolio volatility, drawdown, concentration, correlation matrix, and hypothetical stress tests.',
+    iconName: 'ShieldAlert',
   },
   {
     id: 'plans-pricing',

@@ -50,7 +50,22 @@ export class EntitlementService {
 
   checkQuota(
     tier: SubscriptionTier,
-    resource: 'watchlists' | 'symbolsPerWatchlist' | 'alerts' | 'trackedPortfolios' | 'holdingsPerPortfolio' | 'indicatorsPerChart',
+    resource:
+      | 'watchlists'
+      | 'symbolsPerWatchlist'
+      | 'alerts'
+      | 'trackedPortfolios'
+      | 'holdingsPerPortfolio'
+      | 'portfolioTransactions'
+      | 'portfolioAlerts'
+      | 'indicatorsPerChart'
+      | 'savedScreeners'
+      | 'screenerFilters'
+      | 'comparisonInstruments'
+      | 'dailyAiRequests'
+      | 'aiResearchHistory'
+      | 'riskHistory'
+      | 'scenarioShocks',
     currentUsage: number,
   ): { allowed: boolean; limit: number; remaining: number } {
     const limits = this.catalog[tier].limits;
@@ -60,7 +75,16 @@ export class EntitlementService {
       alerts: limits.maxAlerts,
       trackedPortfolios: limits.maxTrackedPortfolios,
       holdingsPerPortfolio: limits.maxHoldingsPerPortfolio,
+      portfolioTransactions: limits.maxTransactionsPerPortfolio,
+      portfolioAlerts: limits.maxPortfolioAlerts,
       indicatorsPerChart: limits.maxIndicatorsPerChart,
+      savedScreeners: limits.maxSavedScreeners,
+      screenerFilters: limits.maxScreenerFilters,
+      comparisonInstruments: limits.maxComparisonInstruments,
+      dailyAiRequests: limits.maxDailyAiRequests,
+      aiResearchHistory: limits.maxAiResearchHistory,
+      riskHistory: limits.maxRiskHistory,
+      scenarioShocks: limits.maxScenarioShocks,
     };
     const limit = limitMap[resource];
     const allowed = currentUsage < limit;

@@ -21,6 +21,8 @@ export type PlatformFeatureKey =
   | 'aiMarketIntelligence'
   | 'advancedStockScreener'
   | 'detailedRiskAnalysis'
+  | 'advancedPortfolioAnalytics'
+  | 'benchmarkComparison'
   | 'premiumStockInsights'
   | 'advancedPriceAlerts'
   | 'dailyMarketReports'
@@ -33,7 +35,17 @@ export interface TierUsageLimits {
   maxAlerts: number;
   maxTrackedPortfolios: number;
   maxHoldingsPerPortfolio: number;
+  maxTransactionsPerPortfolio: number;
+  maxPortfolioAlerts: number;
   maxIndicatorsPerChart: number;
+  maxSavedScreeners: number;
+  maxScreenerFilters: number;
+  maxComparisonInstruments: number;
+  maxDailyAiRequests: number;
+  maxAiResearchHistory: number;
+  maxRiskHistory: number;
+  maxScenarioShocks: number;
+  maxRiskLookbackDays: number;
 }
 
 export interface SubscriptionPlanDefinition {
@@ -85,6 +97,8 @@ export function buildSubscriptionCatalog(env: AppEnvConfig): Record<Subscription
         aiMarketIntelligence: false,
         advancedStockScreener: false,
         detailedRiskAnalysis: false,
+        advancedPortfolioAnalytics: false,
+        benchmarkComparison: false,
         premiumStockInsights: false,
         advancedPriceAlerts: false,
         dailyMarketReports: false,
@@ -95,9 +109,19 @@ export function buildSubscriptionCatalog(env: AppEnvConfig): Record<Subscription
         maxWatchlists: env.subscription.limits.freeMaxWatchlists,
         maxSymbolsPerWatchlist: env.subscription.limits.freeMaxSymbolsPerWatchlist,
         maxAlerts: env.subscription.limits.freeMaxAlerts,
-        maxTrackedPortfolios: 1,
+        maxTrackedPortfolios: env.portfolio.freeMaxPortfolios,
         maxHoldingsPerPortfolio: 20,
+        maxTransactionsPerPortfolio: env.portfolio.freeMaxTransactions,
+        maxPortfolioAlerts: env.portfolio.freeMaxAlerts,
         maxIndicatorsPerChart: 2,
+        maxSavedScreeners: 2,
+        maxScreenerFilters: 2,
+        maxComparisonInstruments: 2,
+        maxDailyAiRequests: env.ai.freeDailyRequests,
+        maxAiResearchHistory: env.ai.freeHistoryLimit,
+        maxRiskHistory: env.risk.freeHistoryLimit,
+        maxScenarioShocks: 3,
+        maxRiskLookbackDays: 90,
       },
     },
     PAID: {
@@ -128,6 +152,8 @@ export function buildSubscriptionCatalog(env: AppEnvConfig): Record<Subscription
         aiMarketIntelligence: true,
         advancedStockScreener: true,
         detailedRiskAnalysis: true,
+        advancedPortfolioAnalytics: true,
+        benchmarkComparison: true,
         premiumStockInsights: true,
         advancedPriceAlerts: true,
         dailyMarketReports: true,
@@ -138,9 +164,19 @@ export function buildSubscriptionCatalog(env: AppEnvConfig): Record<Subscription
         maxWatchlists: env.subscription.limits.paidMaxWatchlists,
         maxSymbolsPerWatchlist: env.subscription.limits.paidMaxSymbolsPerWatchlist,
         maxAlerts: env.subscription.limits.paidMaxAlerts,
-        maxTrackedPortfolios: 10,
+        maxTrackedPortfolios: env.portfolio.paidMaxPortfolios,
         maxHoldingsPerPortfolio: 500,
+        maxTransactionsPerPortfolio: env.portfolio.paidMaxTransactions,
+        maxPortfolioAlerts: env.portfolio.paidMaxAlerts,
         maxIndicatorsPerChart: 12,
+        maxSavedScreeners: 25,
+        maxScreenerFilters: 12,
+        maxComparisonInstruments: 5,
+        maxDailyAiRequests: env.ai.paidDailyRequests,
+        maxAiResearchHistory: env.ai.paidHistoryLimit,
+        maxRiskHistory: env.risk.paidHistoryLimit,
+        maxScenarioShocks: 25,
+        maxRiskLookbackDays: 365,
       },
     },
   };

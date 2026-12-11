@@ -53,15 +53,18 @@ export interface KiteAdapterOptions {
   staleThresholdSeconds?: number;
 }
 
-const KITE_INTERVAL_MAP: Record<ChartInterval, string> = {
+const KITE_INTERVAL_MAP: Partial<Record<ChartInterval, string>> = {
   '1m': 'minute',
   '5m': '5minute',
   '15m': '15minute',
+  '30m': '30minute',
   '1h': '60minute',
   '1D': 'day',
   '1W': 'week',
   '1M': 'month',
 };
+
+const KITE_SUPPORTED_INTERVALS: ChartInterval[] = ['1m', '5m', '15m', '30m', '1h', '1D', '1W', '1M'];
 
 interface KiteQuoteEnvelope {
   status?: string;
@@ -244,6 +247,7 @@ export class KiteConnectMarketDataProvider implements MarketDataProvider {
       displayName: 'Zerodha Kite Connect v3 (NSE & BSE)',
       supportedExchanges: ['NSE', 'BSE'],
       supportedModes: ['LIVE', 'HISTORICAL'],
+      supportedIntervals: [...KITE_SUPPORTED_INTERVALS],
       requiresPaidLicenseForLive: true,
       commercialRedistributionAllowed: false,
       isConfigured: hasSessionToken,
@@ -537,6 +541,12 @@ export class KiteConnectMarketDataProvider implements MarketDataProvider {
         : new Date(Date.now() - defaultLookbackDays * 86_400_000).toISOString().slice(0, 10);
 
     const kiteInterval = KITE_INTERVAL_MAP[interval];
+    if (!kiteInterval) {
+      throw new MarketProviderError(
+        'CAPABILITY_NOT_SUPPORTED',
+        `Zerodha Kite Connect does not natively support the "${interval}" historical candle interval.`,
+      );
+    }
     const url = `${this.baseUrl}/instruments/historical/${encodeURIComponent(instrument.exchangeToken)}/${encodeURIComponent(kiteInterval)}?from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}`;
 
     const payload = await fetchProviderJsonWithResilience<KiteHistoricalEnvelope>({
@@ -565,7 +575,7 @@ export class KiteConnectMarketDataProvider implements MarketDataProvider {
       high: row[2],
       low: row[3],
       close: row[4],
-      volume: row[5] ?? 0,
+      volume: row[5] ?? null,
     }));
 
     const normalized = normalizeAndValidateCandles(rawBars, interval);

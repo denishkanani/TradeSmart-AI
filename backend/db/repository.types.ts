@@ -5,10 +5,27 @@
 
 import type {
   AccountStatus,
+  AiMarketSummaryEntity,
+  AiResearchHistoryEntity,
+  AiResearchType,
+  AiUsageLogEntity,
+  AiUsageStatus,
   AuditLogEntity,
   AuthActionTokenEntity,
+  PortfolioAlertEventEntity,
+  PortfolioAlertRuleEntity,
+  PortfolioAlertType,
+  PortfolioPerformanceSnapshotEntity,
   PortfolioTrackerEntity,
+  PortfolioTransactionEntity,
+  PortfolioTransactionType,
   RefreshSessionEntity,
+  RiskReportHistoryEntity,
+  RiskReportType,
+  SavedScreenerEntity,
+  SavedScreenerFilterRule,
+  ScreenerExchangeScope,
+  ScreenerLogicalOperator,
   SubscriptionStatus,
   SubscriptionTier,
   TrackedHoldingEntity,
@@ -122,16 +139,55 @@ export interface PersistenceRepository {
   countWatchlistItems(watchlistId: string): Promise<number>;
   addWatchlistItem(
     watchlistId: string,
-    item: { exchange: 'NSE' | 'BSE'; symbol: string },
+    item: { exchange: 'NSE' | 'BSE'; symbol: string; notes?: string },
   ): Promise<WatchlistItemEntity>;
+  updateWatchlistItemNotes(
+    watchlistId: string,
+    itemId: string,
+    notes: string,
+  ): Promise<WatchlistItemEntity | null>;
   removeWatchlistItem(watchlistId: string, itemId: string): Promise<boolean>;
+
+  // Saved Screeners (Phase 7)
+  countUserSavedScreeners(userId: string): Promise<number>;
+  listUserSavedScreeners(userId: string): Promise<SavedScreenerEntity[]>;
+  getSavedScreenerById(screenerId: string): Promise<SavedScreenerEntity | null>;
+  createSavedScreener(input: {
+    userId: string;
+    name: string;
+    description: string;
+    exchangeScope: ScreenerExchangeScope;
+    logic: ScreenerLogicalOperator;
+    filters: SavedScreenerFilterRule[];
+  }): Promise<SavedScreenerEntity>;
+  updateSavedScreener(
+    screenerId: string,
+    userId: string,
+    patch: {
+      name?: string;
+      description?: string;
+      exchangeScope?: ScreenerExchangeScope;
+      logic?: ScreenerLogicalOperator;
+      filters?: SavedScreenerFilterRule[];
+    },
+  ): Promise<SavedScreenerEntity | null>;
+  deleteSavedScreener(screenerId: string, userId: string): Promise<boolean>;
 
   // Portfolios & Holdings
   countUserPortfolios(userId: string): Promise<number>;
   listUserPortfolios(userId: string): Promise<PortfolioTrackerEntity[]>;
-  createPortfolio(userId: string, name: string): Promise<PortfolioTrackerEntity>;
+  createPortfolio(
+    userId: string,
+    name: string,
+    description?: string,
+  ): Promise<PortfolioTrackerEntity>;
   getPortfolioById(portfolioId: string): Promise<PortfolioTrackerEntity | null>;
-  renamePortfolio(portfolioId: string, userId: string, name: string): Promise<PortfolioTrackerEntity | null>;
+  renamePortfolio(
+    portfolioId: string,
+    userId: string,
+    name: string,
+    description?: string,
+  ): Promise<PortfolioTrackerEntity | null>;
   deletePortfolio(portfolioId: string, userId: string): Promise<boolean>;
   countPortfolioHoldings(portfolioId: string): Promise<number>;
   listPortfolioHoldings(portfolioId: string): Promise<TrackedHoldingEntity[]>;
@@ -145,6 +201,7 @@ export interface PersistenceRepository {
     purchaseDate: string;
     sector: string;
     notes: string;
+    tags?: string[];
   }): Promise<TrackedHoldingEntity>;
   updateTrackedHolding(
     holdingId: string,
@@ -155,9 +212,111 @@ export interface PersistenceRepository {
       purchaseDate?: string;
       sector?: string;
       notes?: string;
+      tags?: string[];
     },
   ): Promise<TrackedHoldingEntity | null>;
   deleteTrackedHolding(holdingId: string, portfolioId: string): Promise<boolean>;
+
+  // Phase 10: Historical Non-Executable Transaction Ledger
+  countPortfolioTransactions(portfolioId: string): Promise<number>;
+  listPortfolioTransactions(
+    portfolioId: string,
+    options?: { limit?: number; offset?: number; symbol?: string; entryType?: PortfolioTransactionType },
+  ): Promise<PortfolioTransactionEntity[]>;
+  getPortfolioTransactionById(transactionId: string): Promise<PortfolioTransactionEntity | null>;
+  createPortfolioTransaction(input: {
+    portfolioId: string;
+    userId: string;
+    entryType: PortfolioTransactionType;
+    entryDate: string;
+    exchange: 'NSE' | 'BSE';
+    symbol: string;
+    quantity: number;
+    recordedPriceInr: string;
+    chargesInr: string;
+    cashAmountInr: string | null;
+    splitRatio: number | null;
+    notes: string;
+    referenceKey: string | null;
+    metadata: Record<string, unknown>;
+  }): Promise<PortfolioTransactionEntity>;
+  updatePortfolioTransaction(
+    transactionId: string,
+    portfolioId: string,
+    patch: {
+      entryType?: PortfolioTransactionType;
+      entryDate?: string;
+      quantity?: number;
+      recordedPriceInr?: string;
+      chargesInr?: string;
+      cashAmountInr?: string | null;
+      splitRatio?: number | null;
+      notes?: string;
+      metadata?: Record<string, unknown>;
+    },
+  ): Promise<PortfolioTransactionEntity | null>;
+  deletePortfolioTransaction(transactionId: string, portfolioId: string): Promise<boolean>;
+
+  // Phase 10: Informational Portfolio Alert Rules & Events
+  countPortfolioAlertRules(portfolioId: string): Promise<number>;
+  listPortfolioAlertRules(portfolioId: string): Promise<PortfolioAlertRuleEntity[]>;
+  getPortfolioAlertRuleById(ruleId: string): Promise<PortfolioAlertRuleEntity | null>;
+  createPortfolioAlertRule(input: {
+    portfolioId: string;
+    userId: string;
+    alertType: PortfolioAlertType;
+    exchange: 'NSE' | 'BSE' | null;
+    symbol: string | null;
+    thresholdValue: number;
+    cooldownMinutes: number;
+    isActive: boolean;
+    notes: string;
+  }): Promise<PortfolioAlertRuleEntity>;
+  updatePortfolioAlertRule(
+    ruleId: string,
+    portfolioId: string,
+    patch: {
+      thresholdValue?: number;
+      cooldownMinutes?: number;
+      isActive?: boolean;
+      notes?: string;
+      lastTriggeredAt?: string | null;
+    },
+  ): Promise<PortfolioAlertRuleEntity | null>;
+  deletePortfolioAlertRule(ruleId: string, portfolioId: string): Promise<boolean>;
+  listPortfolioAlertEvents(portfolioId: string, limit: number): Promise<PortfolioAlertEventEntity[]>;
+  createPortfolioAlertEventIfNew(input: {
+    ruleId: string;
+    portfolioId: string;
+    userId: string;
+    alertType: PortfolioAlertType;
+    dedupeKey: string;
+    severity: 'INFO' | 'WARNING';
+    title: string;
+    message: string;
+    observedValue: number | null;
+    thresholdValue: number;
+    dataFreshness: string;
+  }): Promise<{ created: boolean; event: PortfolioAlertEventEntity }>;
+
+  // Phase 10: Performance Snapshots
+  upsertPortfolioPerformanceSnapshot(input: {
+    portfolioId: string;
+    userId: string;
+    snapshotDate: string;
+    investedCapitalInr: string;
+    estimatedMarketValueInr: string | null;
+    unrealizedPnlInr: string | null;
+    realizedPnlInr: string;
+    dividendIncomeInr: string;
+    valuationComplete: boolean;
+    dataFreshness: string;
+    metadata: Record<string, unknown>;
+  }): Promise<PortfolioPerformanceSnapshotEntity>;
+  listPortfolioPerformanceSnapshots(
+    portfolioId: string,
+    limit: number,
+  ): Promise<PortfolioPerformanceSnapshotEntity[]>;
 
   // Audit Logs
   createAuditLog(event: {
@@ -169,4 +328,71 @@ export interface PersistenceRepository {
     outcome: 'SUCCESS' | 'DENIED' | 'ERROR';
     metadata: Record<string, unknown>;
   }): Promise<AuditLogEntity>;
+
+  // AI Research History, Usage & Cached Market Summaries (Phase 8)
+  createAiResearchHistory(input: {
+    userId: string;
+    instrumentId: string;
+    exchange: 'NSE' | 'BSE';
+    symbol: string;
+    researchType: AiResearchType;
+    structuredResult: Record<string, unknown>;
+    providerId: string;
+    modelId: string;
+    evidenceMetadata: Record<string, unknown>;
+  }): Promise<AiResearchHistoryEntity>;
+  listUserAiResearchHistory(userId: string, limit: number): Promise<AiResearchHistoryEntity[]>;
+  getAiResearchHistoryById(id: string): Promise<AiResearchHistoryEntity | null>;
+  deleteAiResearchHistory(id: string, userId: string): Promise<boolean>;
+
+  createAiUsageLog(input: {
+    userId: string | null;
+    subscriptionTier: SubscriptionTier;
+    requestType: AiResearchType;
+    providerId: string;
+    modelId: string;
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    executionTimeMs: number;
+    status: AiUsageStatus;
+  }): Promise<AiUsageLogEntity>;
+  countUserDailyAiRequests(userId: string, sinceIso: string): Promise<number>;
+  getUserAiUsageSummary(
+    userId: string,
+    sinceIso: string,
+  ): Promise<{
+    dailyCount: number;
+    totalRequests: number;
+    totalTokensToday: number;
+    recentLogs: AiUsageLogEntity[];
+  }>;
+
+  getCachedAiMarketSummary(cacheKey: string): Promise<AiMarketSummaryEntity | null>;
+  upsertCachedAiMarketSummary(input: {
+    cacheKey: string;
+    summaryType: 'DAILY_MARKET_SUMMARY' | 'MARKET_TREND_ANALYSIS';
+    exchangeScope: ScreenerExchangeScope;
+    dataFingerprint: string;
+    structuredResult: Record<string, unknown>;
+    evidenceMetadata: Record<string, unknown>;
+    providerId: string;
+    modelId: string;
+    expiresAt: string;
+  }): Promise<AiMarketSummaryEntity>;
+
+  // Risk Report History (Phase 9)
+  createRiskReportHistory(input: {
+    userId: string;
+    reportType: RiskReportType;
+    title: string;
+    subjectKey: string;
+    portfolioId: string | null;
+    summaryMetrics: Record<string, unknown>;
+    fullReport: Record<string, unknown>;
+    calculationMetadata: Record<string, unknown>;
+  }): Promise<RiskReportHistoryEntity>;
+  listUserRiskReportHistory(userId: string, limit: number): Promise<RiskReportHistoryEntity[]>;
+  getRiskReportHistoryById(id: string): Promise<RiskReportHistoryEntity | null>;
+  deleteRiskReportHistory(id: string, userId: string): Promise<boolean>;
 }

@@ -110,7 +110,29 @@ export class UnconfiguredRepository implements PersistenceRepository {
   async addWatchlistItem(): Promise<never> {
     failUnconfigured();
   }
+  async updateWatchlistItemNotes(): Promise<never> {
+    failUnconfigured();
+  }
   async removeWatchlistItem(): Promise<never> {
+    failUnconfigured();
+  }
+
+  async countUserSavedScreeners(): Promise<never> {
+    failUnconfigured();
+  }
+  async listUserSavedScreeners(): Promise<never> {
+    failUnconfigured();
+  }
+  async getSavedScreenerById(): Promise<never> {
+    failUnconfigured();
+  }
+  async createSavedScreener(): Promise<never> {
+    failUnconfigured();
+  }
+  async updateSavedScreener(): Promise<never> {
+    failUnconfigured();
+  }
+  async deleteSavedScreener(): Promise<never> {
     failUnconfigured();
   }
 
@@ -151,7 +173,101 @@ export class UnconfiguredRepository implements PersistenceRepository {
     failUnconfigured();
   }
 
+  async countPortfolioTransactions(): Promise<never> {
+    failUnconfigured();
+  }
+  async listPortfolioTransactions(): Promise<never> {
+    failUnconfigured();
+  }
+  async getPortfolioTransactionById(): Promise<never> {
+    failUnconfigured();
+  }
+  async createPortfolioTransaction(): Promise<never> {
+    failUnconfigured();
+  }
+  async updatePortfolioTransaction(): Promise<never> {
+    failUnconfigured();
+  }
+  async deletePortfolioTransaction(): Promise<never> {
+    failUnconfigured();
+  }
+
+  async countPortfolioAlertRules(): Promise<never> {
+    failUnconfigured();
+  }
+  async listPortfolioAlertRules(): Promise<never> {
+    failUnconfigured();
+  }
+  async getPortfolioAlertRuleById(): Promise<never> {
+    failUnconfigured();
+  }
+  async createPortfolioAlertRule(): Promise<never> {
+    failUnconfigured();
+  }
+  async updatePortfolioAlertRule(): Promise<never> {
+    failUnconfigured();
+  }
+  async deletePortfolioAlertRule(): Promise<never> {
+    failUnconfigured();
+  }
+  async listPortfolioAlertEvents(): Promise<never> {
+    failUnconfigured();
+  }
+  async createPortfolioAlertEventIfNew(): Promise<never> {
+    failUnconfigured();
+  }
+
+  async upsertPortfolioPerformanceSnapshot(): Promise<never> {
+    failUnconfigured();
+  }
+  async listPortfolioPerformanceSnapshots(): Promise<never> {
+    failUnconfigured();
+  }
+
   async createAuditLog(): Promise<never> {
+    failUnconfigured();
+  }
+
+  async createAiResearchHistory(): Promise<never> {
+    failUnconfigured();
+  }
+  async listUserAiResearchHistory(): Promise<never> {
+    failUnconfigured();
+  }
+  async getAiResearchHistoryById(): Promise<never> {
+    failUnconfigured();
+  }
+  async deleteAiResearchHistory(): Promise<never> {
+    failUnconfigured();
+  }
+
+  async createAiUsageLog(): Promise<never> {
+    failUnconfigured();
+  }
+  async countUserDailyAiRequests(): Promise<never> {
+    failUnconfigured();
+  }
+  async getUserAiUsageSummary(): Promise<never> {
+    failUnconfigured();
+  }
+
+  async getCachedAiMarketSummary(): Promise<never> {
+    failUnconfigured();
+  }
+  async upsertCachedAiMarketSummary(): Promise<never> {
+    failUnconfigured();
+  }
+
+  async createRiskReportHistory(): Promise<never> {
+    failUnconfigured();
+  }
+  async listUserRiskReportHistory(): Promise<never> {
+    failUnconfigured();
+  }
+  async getRiskReportHistoryById(): Promise<never> {
+    failUnconfigured();
+  }
+  async deleteRiskReportHistory(): Promise<never> {
     failUnconfigured();
   }
 }

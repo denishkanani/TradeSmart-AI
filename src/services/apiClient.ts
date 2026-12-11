@@ -6,29 +6,75 @@
 
 import { APP_CONFIG } from '../config/appConfig';
 import type {
+  AiResearchHistoryItemDto,
+  AiResearchHistoryListDto,
+  AiServiceStatusDto,
+  AiUsageSummaryDto,
   ApiEnvelope,
   ArchitectureOverview,
   AuthBundleResponse,
   AuthMeResponse,
+  ChartIntervalDto,
+  ComparisonPeriodDto,
+  DailyMarketSummaryDto,
   ExchangeCode,
   HealthStatusResponse,
   HistoricalCandleSeriesDto,
   IndianMarketCalendarEvaluationDto,
   InstrumentDirectoryRecordDto,
   InstrumentSearchResponseDto,
+  MarketIntelligenceFeedResponseDto,
   MarketOverviewResponseDto,
+  MarketTrendAnalysisDto,
+  NewsIntelligenceResponseDto,
   NormalizedIndexQuoteDto,
   NormalizedMarketQuoteDto,
+  PortfolioAiExplanationResponseDto,
+  PortfolioAlertEvaluationResponseDto,
+  PortfolioAlertRuleDto,
+  PortfolioAlertsResponseDto,
+  PortfolioAlertTypeDto,
+  PortfolioAnalyticsPeriodDto,
+  PortfolioBenchmarkCodeDto,
+  PortfolioBenchmarkComparisonDto,
   PortfolioDetailResponse,
-  PortfoliosListResponse,
+  PortfolioPerformanceReportDto,
+  PortfolioRiskAnalysisReportDto,
   PortfolioSummaryDto,
+  PortfolioTransactionDto,
+  PortfolioTransactionsListResponseDto,
+  PortfolioTransactionTypeDto,
+  PortfoliosListResponse,
   ProviderStatusReportDto,
+  RiskAnalysisDepthDto,
+  RiskEngineStatusDto,
+  RiskHistoryDetailDto,
+  RiskHistoryListItemDto,
+  RiskLookbackPeriodDto,
   SafeUserProfileDto,
+  SavedScreenerDto,
+  SavedScreenersListResponseDto,
+  ScenarioShockInputDto,
+  ScenarioStressReportDto,
+  ScenarioTypeDto,
+  ScreenerExchangeScopeDto,
+  ScreenerFilterCatalogResponseDto,
+  ScreenerFilterRuleDto,
+  ScreenerLogicDto,
+  ScreenerRunResponseDto,
+  ScreenerSortFieldDto,
+  ScreenerTemplatesResponseDto,
   SessionSummaryDto,
+  StandaloneCorrelationReportDto,
+  StockComparisonResponseDto,
+  StockResearchDepthDto,
+  StockResearchReportDto,
+  StockRiskAnalysisReportDto,
   SubscriptionCatalogResponse,
   SubscriptionMeResponse,
   TrackedHoldingDto,
   WatchlistItemDto,
+  WatchlistSortFieldDto,
   WatchlistsListResponse,
   WatchlistWithItemsDto,
 } from '../types/foundation';
@@ -176,10 +222,11 @@ export function fetchHistoricalCandles(
   params: {
     exchange: ExchangeCode;
     symbol: string;
-    interval?: '1m' | '5m' | '15m' | '1h' | '1D' | '1W' | '1M';
+    interval?: ChartIntervalDto;
     limit?: number;
     from?: string;
     to?: string;
+    refresh?: boolean;
   },
   accessToken?: string | null,
   signal?: AbortSignal,
@@ -189,6 +236,7 @@ export function fetchHistoricalCandles(
   if (params.limit) qs.set('limit', String(params.limit));
   if (params.from) qs.set('from', params.from);
   if (params.to) qs.set('to', params.to);
+  if (params.refresh) qs.set('refresh', 'true');
   return apiRequest(
     `/market/history/${encodeURIComponent(params.exchange)}/${encodeURIComponent(params.symbol.trim().toUpperCase())}?${qs.toString()}`,
     { accessToken, signal },
@@ -262,8 +310,16 @@ export function fetchMySubscription(accessToken: string): Promise<SubscriptionMe
   return apiRequest('/subscription/me', { accessToken });
 }
 
-export function fetchWatchlists(accessToken: string): Promise<WatchlistsListResponse> {
-  return apiRequest('/watchlists', { accessToken });
+export function fetchWatchlists(
+  accessToken: string,
+  params?: { sortBy?: WatchlistSortFieldDto; sortDir?: 'asc' | 'desc'; q?: string },
+): Promise<WatchlistsListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.sortBy) qs.set('sortBy', params.sortBy);
+  if (params?.sortDir) qs.set('sortDir', params.sortDir);
+  if (params?.q) qs.set('q', params.q);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest(`/watchlists${suffix}`, { accessToken });
 }
 
 export function createWatchlist(accessToken: string, name: string): Promise<{ watchlist: WatchlistWithItemsDto }> {
@@ -292,7 +348,7 @@ export function deleteWatchlist(accessToken: string, watchlistId: string): Promi
 export function addWatchlistSymbol(
   accessToken: string,
   watchlistId: string,
-  input: { exchange: ExchangeCode; symbol: string },
+  input: { exchange: ExchangeCode; symbol: string; notes?: string },
 ): Promise<{
   item: WatchlistItemDto;
   validation: {
@@ -308,6 +364,18 @@ export function addWatchlistSymbol(
   });
 }
 
+export function updateWatchlistItemNotesApi(
+  accessToken: string,
+  watchlistId: string,
+  itemId: string,
+  notes: string,
+): Promise<{ item: WatchlistItemDto }> {
+  return apiRequest(
+    `/watchlists/${encodeURIComponent(watchlistId)}/items/${encodeURIComponent(itemId)}`,
+    { method: 'PATCH', body: { notes }, accessToken },
+  );
+}
+
 export function removeWatchlistSymbol(
   accessToken: string,
   watchlistId: string,
@@ -319,6 +387,22 @@ export function removeWatchlistSymbol(
   );
 }
 
+export function compareWatchlistApi(
+  accessToken: string,
+  watchlistId: string,
+  input: { period?: ComparisonPeriodDto; itemIds?: string[] } = {},
+): Promise<{
+  watchlistId: string;
+  watchlistName: string;
+  comparison: StockComparisonResponseDto;
+}> {
+  return apiRequest(`/watchlists/${encodeURIComponent(watchlistId)}/compare`, {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
 export function fetchPortfolios(accessToken: string): Promise<PortfoliosListResponse> {
   return apiRequest('/portfolios', { accessToken });
 }
@@ -326,18 +410,20 @@ export function fetchPortfolios(accessToken: string): Promise<PortfoliosListResp
 export function createPortfolio(
   accessToken: string,
   name: string,
+  description = '',
 ): Promise<{
   portfolio: {
     id: string;
     userId: string;
     name: string;
+    description?: string;
     currency: 'INR';
     trackingMode: 'MANUAL_HOLDINGS_ONLY';
     createdAt: string;
     updatedAt: string;
   };
 }> {
-  return apiRequest('/portfolios', { method: 'POST', body: { name }, accessToken });
+  return apiRequest('/portfolios', { method: 'POST', body: { name, description }, accessToken });
 }
 
 export function fetchPortfolioDetail(
@@ -351,10 +437,11 @@ export function renamePortfolio(
   accessToken: string,
   portfolioId: string,
   name: string,
-): Promise<{ portfolio: { id: string; name: string } }> {
+  description?: string,
+): Promise<{ portfolio: { id: string; name: string; description?: string } }> {
   return apiRequest(`/portfolios/${encodeURIComponent(portfolioId)}`, {
     method: 'PATCH',
-    body: { name },
+    body: description !== undefined ? { name, description } : { name },
     accessToken,
   });
 }
@@ -377,6 +464,7 @@ export function addPortfolioHolding(
     purchaseDate: string;
     sector?: string;
     notes?: string;
+    tags?: string[];
   },
 ): Promise<{ holding: TrackedHoldingDto; summary: PortfolioSummaryDto }> {
   return apiRequest(`/portfolios/${encodeURIComponent(portfolioId)}/holdings`, {
@@ -396,6 +484,7 @@ export function updatePortfolioHolding(
     purchaseDate?: string;
     sector?: string;
     notes?: string;
+    tags?: string[];
   },
 ): Promise<{ holding: TrackedHoldingDto; summary: PortfolioSummaryDto }> {
   return apiRequest(
@@ -412,5 +501,547 @@ export function deletePortfolioHolding(
   return apiRequest(
     `/portfolios/${encodeURIComponent(portfolioId)}/holdings/${encodeURIComponent(holdingId)}`,
     { method: 'DELETE', accessToken },
+  );
+}
+
+// Phase 7 — Stock Screener, Saved Screeners & Stock Comparison APIs
+export function fetchScreenerFilters(
+  accessToken?: string | null,
+  signal?: AbortSignal,
+): Promise<ScreenerFilterCatalogResponseDto> {
+  return apiRequest('/screener/filters', { accessToken, signal });
+}
+
+export function fetchScreenerTemplates(
+  accessToken?: string | null,
+  signal?: AbortSignal,
+): Promise<ScreenerTemplatesResponseDto> {
+  return apiRequest('/screener/templates', { accessToken, signal });
+}
+
+export function runStockScreener(
+  input: {
+    exchangeScope?: ScreenerExchangeScopeDto;
+    logic?: ScreenerLogicDto;
+    filters?: ScreenerFilterRuleDto[];
+    templateId?: string | null;
+    searchQuery?: string;
+    sortBy?: ScreenerSortFieldDto;
+    sortDir?: 'asc' | 'desc';
+    page?: number;
+    limit?: number;
+    symbols?: Array<{ exchange: ExchangeCode; symbol: string }>;
+  },
+  accessToken?: string | null,
+  signal?: AbortSignal,
+): Promise<ScreenerRunResponseDto> {
+  return apiRequest('/screener/run', {
+    method: 'POST',
+    body: input,
+    accessToken,
+    signal,
+  });
+}
+
+export function fetchSavedScreeners(
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<SavedScreenersListResponseDto> {
+  return apiRequest('/screener/saved', { accessToken, signal });
+}
+
+export function createSavedScreener(
+  accessToken: string,
+  input: {
+    name: string;
+    description?: string;
+    exchangeScope: ScreenerExchangeScopeDto;
+    logic: ScreenerLogicDto;
+    filters: ScreenerFilterRuleDto[];
+  },
+): Promise<{ savedScreener: SavedScreenerDto }> {
+  return apiRequest('/screener/saved', {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+export function updateSavedScreener(
+  accessToken: string,
+  id: string,
+  patch: {
+    name?: string;
+    description?: string;
+    exchangeScope?: ScreenerExchangeScopeDto;
+    logic?: ScreenerLogicDto;
+    filters?: ScreenerFilterRuleDto[];
+  },
+): Promise<{ savedScreener: SavedScreenerDto }> {
+  return apiRequest(`/screener/saved/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: patch,
+    accessToken,
+  });
+}
+
+export function deleteSavedScreener(
+  accessToken: string,
+  id: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return apiRequest(`/screener/saved/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    accessToken,
+  });
+}
+
+export function compareStocksApi(
+  input: {
+    instruments: Array<{ exchange: ExchangeCode; symbol: string }>;
+    period?: ComparisonPeriodDto;
+  },
+  accessToken?: string | null,
+  signal?: AbortSignal,
+): Promise<StockComparisonResponseDto> {
+  return apiRequest('/stocks/compare', {
+    method: 'POST',
+    body: input,
+    accessToken,
+    signal,
+  });
+}
+
+// Phase 8 — AI Market Intelligence, Stock Research & News Intelligence APIs
+export function fetchAiStatus(
+  accessToken?: string | null,
+  signal?: AbortSignal,
+): Promise<AiServiceStatusDto> {
+  return apiRequest<AiServiceStatusDto>('/ai/status', { accessToken, signal });
+}
+
+export function fetchDailyMarketSummary(
+  params?: { refresh?: boolean },
+  accessToken?: string | null,
+  signal?: AbortSignal,
+): Promise<DailyMarketSummaryDto> {
+  const qs = params?.refresh ? '?refresh=true' : '';
+  return apiRequest<DailyMarketSummaryDto>(`/intelligence/market-summary${qs}`, {
+    accessToken,
+    signal,
+  });
+}
+
+export function fetchMarketTrends(
+  params?: { exchangeScope?: ScreenerExchangeScopeDto; refresh?: boolean },
+  accessToken?: string | null,
+  signal?: AbortSignal,
+): Promise<MarketTrendAnalysisDto> {
+  const qs = new URLSearchParams();
+  if (params?.exchangeScope) qs.set('exchangeScope', params.exchangeScope);
+  if (params?.refresh) qs.set('refresh', 'true');
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest<MarketTrendAnalysisDto>(`/intelligence/market-trends${suffix}`, {
+    accessToken,
+    signal,
+  });
+}
+
+export function fetchIntelligenceFeed(
+  params?: { exchangeScope?: ScreenerExchangeScopeDto; limit?: number },
+  accessToken?: string | null,
+  signal?: AbortSignal,
+): Promise<MarketIntelligenceFeedResponseDto> {
+  const qs = new URLSearchParams();
+  if (params?.exchangeScope) qs.set('exchangeScope', params.exchangeScope);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest<MarketIntelligenceFeedResponseDto>(`/intelligence/feed${suffix}`, {
+    accessToken,
+    signal,
+  });
+}
+
+export function generateStockResearchApi(
+  accessToken: string,
+  input: {
+    exchange: ExchangeCode;
+    symbol: string;
+    depth?: StockResearchDepthDto;
+    focusQuery?: string;
+    refresh?: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<{ report: StockResearchReportDto }> {
+  return apiRequest<{ report: StockResearchReportDto }>('/ai/stock-research', {
+    method: 'POST',
+    body: input,
+    accessToken,
+    signal,
+  });
+}
+
+export function fetchAiResearchHistory(
+  accessToken: string,
+  params?: { exchange?: ExchangeCode; symbol?: string; limit?: number },
+  signal?: AbortSignal,
+): Promise<AiResearchHistoryListDto> {
+  const qs = new URLSearchParams();
+  if (params?.exchange) qs.set('exchange', params.exchange);
+  if (params?.symbol) qs.set('symbol', params.symbol);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest<AiResearchHistoryListDto>(`/ai/research-history${suffix}`, {
+    accessToken,
+    signal,
+  });
+}
+
+export function fetchAiResearchHistoryById(
+  accessToken: string,
+  id: string,
+  signal?: AbortSignal,
+): Promise<{ item: AiResearchHistoryItemDto }> {
+  return apiRequest<{ item: AiResearchHistoryItemDto }>(
+    `/ai/research-history/${encodeURIComponent(id)}`,
+    { accessToken, signal },
+  );
+}
+
+export function deleteAiResearchHistory(
+  accessToken: string,
+  id: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return apiRequest<{ deleted: boolean; id: string }>(
+    `/ai/research-history/${encodeURIComponent(id)}`,
+    { method: 'DELETE', accessToken },
+  );
+}
+
+export function fetchAiUsage(
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<AiUsageSummaryDto> {
+  return apiRequest<AiUsageSummaryDto>('/ai/usage', { accessToken, signal });
+}
+
+export function fetchNewsIntelligence(
+  params?: { exchange?: ExchangeCode; symbol?: string; limit?: number },
+  accessToken?: string | null,
+  signal?: AbortSignal,
+): Promise<NewsIntelligenceResponseDto> {
+  const qs = new URLSearchParams();
+  if (params?.exchange) qs.set('exchange', params.exchange);
+  if (params?.symbol) qs.set('symbol', params.symbol);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest<NewsIntelligenceResponseDto>(`/ai/news-intelligence${suffix}`, {
+    accessToken,
+    signal,
+  });
+}
+
+// Phase 9 — Advanced Risk Analysis & Investment Intelligence APIs
+export function fetchRiskEngineStatus(
+  accessToken?: string | null,
+  signal?: AbortSignal,
+): Promise<RiskEngineStatusDto> {
+  return apiRequest<RiskEngineStatusDto>('/risk/status', { accessToken, signal });
+}
+
+export function runStockRiskAnalysisApi(
+  input: {
+    exchange: ExchangeCode;
+    symbol: string;
+    lookbackPeriod?: RiskLookbackPeriodDto;
+    depth?: RiskAnalysisDepthDto;
+    includeAiExplanation?: boolean;
+    focusPrompt?: string;
+    saveToHistory?: boolean;
+    bypassCache?: boolean;
+  },
+  accessToken?: string | null,
+  signal?: AbortSignal,
+): Promise<StockRiskAnalysisReportDto> {
+  return apiRequest<StockRiskAnalysisReportDto>('/risk/stock-analysis', {
+    method: 'POST',
+    body: input,
+    accessToken,
+    signal,
+  });
+}
+
+export function runPortfolioRiskAnalysisApi(
+  accessToken: string,
+  input: {
+    portfolioId: string;
+    lookbackPeriod?: RiskLookbackPeriodDto;
+    depth?: RiskAnalysisDepthDto;
+    includeAiExplanation?: boolean;
+    focusPrompt?: string;
+    saveToHistory?: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<PortfolioRiskAnalysisReportDto> {
+  return apiRequest<PortfolioRiskAnalysisReportDto>('/risk/portfolio-analysis', {
+    method: 'POST',
+    body: input,
+    accessToken,
+    signal,
+  });
+}
+
+export function runCorrelationAnalysisApi(
+  input: {
+    instruments: Array<{ exchange: ExchangeCode; symbol: string }>;
+    lookbackPeriod?: RiskLookbackPeriodDto;
+    includeAiExplanation?: boolean;
+    focusPrompt?: string;
+    saveToHistory?: boolean;
+  },
+  accessToken?: string | null,
+  signal?: AbortSignal,
+): Promise<StandaloneCorrelationReportDto> {
+  return apiRequest<StandaloneCorrelationReportDto>('/risk/correlation', {
+    method: 'POST',
+    body: input,
+    accessToken,
+    signal,
+  });
+}
+
+export function runScenarioStressApi(
+  accessToken: string,
+  input: {
+    portfolioId: string;
+    scenarioType: ScenarioTypeDto;
+    scenarioName?: string;
+    shocks: ScenarioShockInputDto[];
+    volatilityMultiplier?: number;
+    includeAiExplanation?: boolean;
+    focusPrompt?: string;
+    saveToHistory?: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<ScenarioStressReportDto> {
+  return apiRequest<ScenarioStressReportDto>('/risk/scenario', {
+    method: 'POST',
+    body: input,
+    accessToken,
+    signal,
+  });
+}
+
+export function fetchRiskHistoryApi(
+  accessToken: string,
+  limit = 25,
+  signal?: AbortSignal,
+): Promise<{ items: RiskHistoryListItemDto[]; total: number }> {
+  return apiRequest<{ items: RiskHistoryListItemDto[]; total: number }>(
+    `/risk/history?limit=${encodeURIComponent(String(limit))}`,
+    { accessToken, signal },
+  );
+}
+
+export function fetchRiskHistoryDetailApi(
+  accessToken: string,
+  id: string,
+  signal?: AbortSignal,
+): Promise<RiskHistoryDetailDto> {
+  return apiRequest<RiskHistoryDetailDto>(`/risk/history/${encodeURIComponent(id)}`, {
+    accessToken,
+    signal,
+  });
+}
+
+export function deleteRiskHistoryApi(
+  accessToken: string,
+  id: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return apiRequest<{ deleted: boolean; id: string }>(`/risk/history/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    accessToken,
+  });
+}
+
+// Phase 10 — Portfolio Intelligence, Transaction Ledger, Benchmarks, Alerts & AI Explainer APIs
+export function fetchPortfolioPerformanceApi(
+  accessToken: string,
+  portfolioId: string,
+  period: PortfolioAnalyticsPeriodDto = '3M',
+  signal?: AbortSignal,
+): Promise<PortfolioPerformanceReportDto> {
+  return apiRequest<PortfolioPerformanceReportDto>(
+    `/portfolios/${encodeURIComponent(portfolioId)}/performance?period=${encodeURIComponent(period)}`,
+    { accessToken, signal },
+  );
+}
+
+export function fetchPortfolioBenchmarkApi(
+  accessToken: string,
+  portfolioId: string,
+  benchmark: PortfolioBenchmarkCodeDto = 'NIFTY50',
+  period: PortfolioAnalyticsPeriodDto = '3M',
+  signal?: AbortSignal,
+): Promise<PortfolioBenchmarkComparisonDto> {
+  const qs = new URLSearchParams({ benchmark, period });
+  return apiRequest<PortfolioBenchmarkComparisonDto>(
+    `/portfolios/${encodeURIComponent(portfolioId)}/benchmark?${qs.toString()}`,
+    { accessToken, signal },
+  );
+}
+
+export function fetchPortfolioTransactionsApi(
+  accessToken: string,
+  portfolioId: string,
+  params?: { symbol?: string; entryType?: PortfolioTransactionTypeDto; limit?: number },
+  signal?: AbortSignal,
+): Promise<PortfolioTransactionsListResponseDto> {
+  const qs = new URLSearchParams();
+  if (params?.symbol) qs.set('symbol', params.symbol);
+  if (params?.entryType) qs.set('entryType', params.entryType);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest<PortfolioTransactionsListResponseDto>(
+    `/portfolios/${encodeURIComponent(portfolioId)}/transactions${suffix}`,
+    { accessToken, signal },
+  );
+}
+
+export function createPortfolioTransactionApi(
+  accessToken: string,
+  portfolioId: string,
+  input: {
+    entryType: PortfolioTransactionTypeDto;
+    entryDate: string;
+    exchange: ExchangeCode;
+    symbol: string;
+    quantity?: number;
+    recordedPriceInr?: number;
+    chargesInr?: number;
+    cashAmountInr?: number | null;
+    splitRatio?: number | null;
+    notes?: string;
+    referenceKey?: string | null;
+  },
+): Promise<{ transaction: PortfolioTransactionDto }> {
+  return apiRequest(`/portfolios/${encodeURIComponent(portfolioId)}/transactions`, {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+export function updatePortfolioTransactionApi(
+  accessToken: string,
+  portfolioId: string,
+  transactionId: string,
+  patch: {
+    entryDate?: string;
+    quantity?: number;
+    recordedPriceInr?: number;
+    chargesInr?: number;
+    cashAmountInr?: number | null;
+    splitRatio?: number | null;
+    notes?: string;
+  },
+): Promise<{ transaction: PortfolioTransactionDto }> {
+  return apiRequest(
+    `/portfolios/${encodeURIComponent(portfolioId)}/transactions/${encodeURIComponent(transactionId)}`,
+    { method: 'PATCH', body: patch, accessToken },
+  );
+}
+
+export function deletePortfolioTransactionApi(
+  accessToken: string,
+  portfolioId: string,
+  transactionId: string,
+): Promise<{ deleted: boolean }> {
+  return apiRequest(
+    `/portfolios/${encodeURIComponent(portfolioId)}/transactions/${encodeURIComponent(transactionId)}`,
+    { method: 'DELETE', accessToken },
+  );
+}
+
+export function fetchPortfolioAlertsApi(
+  accessToken: string,
+  portfolioId: string,
+  signal?: AbortSignal,
+): Promise<PortfolioAlertsResponseDto> {
+  return apiRequest<PortfolioAlertsResponseDto>(
+    `/portfolios/${encodeURIComponent(portfolioId)}/alerts`,
+    { accessToken, signal },
+  );
+}
+
+export function createPortfolioAlertRuleApi(
+  accessToken: string,
+  portfolioId: string,
+  input: {
+    alertType: PortfolioAlertTypeDto;
+    exchange?: ExchangeCode | null;
+    symbol?: string | null;
+    thresholdValue: number;
+    cooldownMinutes?: number;
+    isActive?: boolean;
+    notes?: string;
+  },
+): Promise<{ rule: PortfolioAlertRuleDto }> {
+  return apiRequest(`/portfolios/${encodeURIComponent(portfolioId)}/alerts`, {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+export function updatePortfolioAlertRuleApi(
+  accessToken: string,
+  portfolioId: string,
+  ruleId: string,
+  patch: {
+    thresholdValue?: number;
+    cooldownMinutes?: number;
+    isActive?: boolean;
+    notes?: string;
+  },
+): Promise<{ rule: PortfolioAlertRuleDto }> {
+  return apiRequest(
+    `/portfolios/${encodeURIComponent(portfolioId)}/alerts/${encodeURIComponent(ruleId)}`,
+    { method: 'PATCH', body: patch, accessToken },
+  );
+}
+
+export function deletePortfolioAlertRuleApi(
+  accessToken: string,
+  portfolioId: string,
+  ruleId: string,
+): Promise<{ deleted: boolean }> {
+  return apiRequest(
+    `/portfolios/${encodeURIComponent(portfolioId)}/alerts/${encodeURIComponent(ruleId)}`,
+    { method: 'DELETE', accessToken },
+  );
+}
+
+export function evaluatePortfolioAlertsApi(
+  accessToken: string,
+  portfolioId: string,
+): Promise<PortfolioAlertEvaluationResponseDto> {
+  return apiRequest<PortfolioAlertEvaluationResponseDto>(
+    `/portfolios/${encodeURIComponent(portfolioId)}/alerts/evaluate`,
+    { method: 'POST', accessToken },
+  );
+}
+
+export function generatePortfolioAiExplanationApi(
+  accessToken: string,
+  portfolioId: string,
+  input: {
+    period?: PortfolioAnalyticsPeriodDto;
+    benchmarkCode?: PortfolioBenchmarkCodeDto;
+    focusPrompt?: string;
+  },
+): Promise<PortfolioAiExplanationResponseDto> {
+  return apiRequest<PortfolioAiExplanationResponseDto>(
+    `/portfolios/${encodeURIComponent(portfolioId)}/ai-explanation`,
+    { method: 'POST', body: input, accessToken },
   );
 }

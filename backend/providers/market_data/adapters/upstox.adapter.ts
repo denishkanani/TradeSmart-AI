@@ -44,15 +44,15 @@ export interface UpstoxAdapterOptions {
   staleThresholdSeconds?: number;
 }
 
-const UPSTOX_INTERVAL_MAP: Record<ChartInterval, string> = {
+const UPSTOX_INTERVAL_MAP: Partial<Record<ChartInterval, string>> = {
   '1m': '1minute',
-  '5m': '1minute',
-  '15m': '30minute',
-  '1h': '30minute',
+  '30m': '30minute',
   '1D': 'day',
   '1W': 'week',
   '1M': 'month',
 };
+
+const UPSTOX_SUPPORTED_INTERVALS: ChartInterval[] = ['1m', '30m', '1D', '1W', '1M'];
 
 interface UpstoxQuoteEnvelope {
   status?: string;
@@ -153,6 +153,7 @@ export class UpstoxV2MarketDataProvider implements MarketDataProvider {
       displayName: 'Upstox API v2 (NSE & BSE)',
       supportedExchanges: ['NSE', 'BSE'],
       supportedModes: ['LIVE', 'HISTORICAL'],
+      supportedIntervals: [...UPSTOX_SUPPORTED_INTERVALS],
       requiresPaidLicenseForLive: true,
       commercialRedistributionAllowed: false,
       isConfigured: configured,
@@ -390,6 +391,12 @@ export class UpstoxV2MarketDataProvider implements MarketDataProvider {
     const cleanSym = symbol.trim().toUpperCase();
     const instrumentKey = toUpstoxInstrumentKey(exchange, cleanSym);
     const upstoxInterval = UPSTOX_INTERVAL_MAP[interval];
+    if (!upstoxInterval) {
+      throw new MarketProviderError(
+        'CAPABILITY_NOT_SUPPORTED',
+        `Upstox API v2 does not natively support the "${interval}" historical candle interval.`,
+      );
+    }
     const toDate = options?.to ? options.to.slice(0, 10) : new Date().toISOString().slice(0, 10);
     const fromDate =
       options?.from
@@ -424,7 +431,7 @@ export class UpstoxV2MarketDataProvider implements MarketDataProvider {
       high: bar[2],
       low: bar[3],
       close: bar[4],
-      volume: bar[5] ?? 0,
+      volume: bar[5] ?? null,
     }));
 
     const normalized = normalizeAndValidateCandles(rawBars, interval);

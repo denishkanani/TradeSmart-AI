@@ -23,9 +23,15 @@ import type {
 } from './providers/market_data/provider.registry';
 import type { MarketDataProvider } from './providers/market_data/types';
 import { createApiV1Router } from './routes';
+import { AiIntelligenceService } from './services/ai/ai.service';
+import type { AiProvider, NewsProvider } from './services/ai/ai.types';
 import { createEmailService } from './services/email/email.service';
 import type { EmailServiceContract } from './services/email/email.types';
 import type { MarketDataService } from './services/market_data/marketData.service';
+import { PortfolioIntelligenceService } from './services/portfolio/portfolio.intelligence.service';
+import { RiskAnalysisService } from './services/risk/risk.service';
+import { ScreenerService } from './services/screener/screener.service';
+import type { FundamentalDataProvider } from './services/screener/screener.types';
 
 export interface BackendDependencies {
   repository?: PersistenceRepository;
@@ -33,6 +39,9 @@ export interface BackendDependencies {
   dbConnection?: DatabaseConnection | null;
   extraMarketProviders?: MarketDataProvider[];
   marketRegistryDeps?: RegistryDependencies;
+  fundamentalProvider?: FundamentalDataProvider;
+  aiProvider?: AiProvider;
+  newsProvider?: NewsProvider;
 }
 
 export interface BackendContext {
@@ -41,6 +50,10 @@ export interface BackendContext {
   marketRegistry: MarketDataProviderRegistry;
   marketCache: MarketDataCacheService;
   marketService: MarketDataService;
+  screenerService: ScreenerService;
+  aiService: AiIntelligenceService;
+  riskService: RiskAnalysisService;
+  portfolioIntelligenceService: PortfolioIntelligenceService;
   repository: PersistenceRepository;
   authService: AuthService;
   dbConnection: DatabaseConnection | null;
@@ -56,6 +69,7 @@ export function createBackendApp(
       extraProviders: deps.extraMarketProviders,
       registryDeps: deps.marketRegistryDeps,
     });
+  const screenerService = new ScreenerService(env, marketService, deps.fundamentalProvider);
 
   const dbConnection =
     deps.dbConnection !== undefined
@@ -68,6 +82,17 @@ export function createBackendApp(
     (dbConnection ? new PostgresRepository(dbConnection.db) : new UnconfiguredRepository());
   const emailService = deps.emailService ?? createEmailService(env);
   const authService = new AuthService(env, repository, emailService);
+  const aiService = new AiIntelligenceService(env, marketService, screenerService, repository, {
+    aiProvider: deps.aiProvider,
+    newsProvider: deps.newsProvider,
+  });
+  const riskService = new RiskAnalysisService(env, marketService, repository, aiService);
+  const portfolioIntelligenceService = new PortfolioIntelligenceService(
+    repository,
+    marketService,
+    aiService,
+    env.portfolio.cacheTtlSeconds,
+  );
 
   const app = express();
 
@@ -107,6 +132,10 @@ export function createBackendApp(
       repository,
       authService,
       marketDataService: marketService,
+      screenerService,
+      aiService,
+      riskService,
+      portfolioIntelligenceService,
       marketCache,
     }),
   );
@@ -118,6 +147,10 @@ export function createBackendApp(
     marketRegistry,
     marketCache,
     marketService,
+    screenerService,
+    aiService,
+    riskService,
+    portfolioIntelligenceService,
     repository,
     authService,
     dbConnection,

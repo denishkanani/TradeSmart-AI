@@ -1,0 +1,1463 @@
+/**
+ * @fileoverview Phase 6 — Advanced Stock Charts & Technical Analysis Workspace.
+ * Connects strictly to verified Phase 5 NSE/BSE market data endpoints, preserves complete
+ * MarketDataProvenance, enforces Free vs Paid server entitlements, and integrates with
+ * authenticated persistent watchlists. Never fabricates prices, candles, volume, or signals.
+ */
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BarChart2,
+  Bookmark,
+  Crosshair,
+  Eraser,
+  Lock,
+  Maximize2,
+  Minimize2,
+  Minus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+  Trash2,
+  TrendingUp,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import type { NavRouteId } from '../config/navigation';
+import { useAuth } from '../context/AuthContext';
+import {
+  addWatchlistSymbol,
+  ApiHttpError,
+  fetchHistoricalCandles,
+  fetchInstrumentDetail,
+  fetchMarketQuote,
+  fetchProviderStatusReport,
+  fetchWatchlists,
+  removeWatchlistSymbol,
+  searchMarketInstruments,
+} from '../services/apiClient';
+import type {
+  ChartIntervalDto,
+  ExchangeCode,
+  HistoricalCandleSeriesDto,
+  InstrumentDirectoryRecordDto,
+  NormalizedMarketQuoteDto,
+  ProviderStatusReportDto,
+  SubscriptionTier,
+  WatchlistWithItemsDto,
+} from '../types/foundation';
+import {
+  formatChartPrice,
+  formatUtcTimeToIst,
+  formatVolumeCompact,
+  sanitizeCandles,
+} from '../utils/chartDataTransform';
+import { formatInrAmount } from '../utils/dashboardModel';
+import { formatIstTimestamp } from '../utils/marketStatus';
+import {
+  CHART_TIMEFRAMES,
+  DEFAULT_INDICATORS,
+  resolveChartEntitlements,
+  type ChartDrawing,
+  type ChartInstrumentRef,
+  type ChartVisualType,
+  type CrosshairInspection,
+  type DrawingToolMode,
+  type IndicatorConfig,
+  type IndicatorKind,
+} from '../components/charts/chartTypes';
+import { ChartSidePanel } from '../components/charts/ChartSidePanel';
+import { computeWorkspaceIndicators } from '../components/charts/computeWorkspaceIndicators';
+import { IndicatorControlsPanel } from '../components/charts/IndicatorControlsPanel';
+import {
+  TradingChartCanvas,
+  type TradingChartCanvasHandle,
+} from '../components/charts/TradingChartCanvas';
+import {
+  GlassCard,
+  IconButton,
+  LoadingSkeleton,
+  MarketStatusBadge,
+  PrimaryButton,
+  ProfitLossBadge,
+  ResponsiveContainer,
+  SecondaryButton,
+  Select,
+  TierBadge,
+} from '../components/ui';
+
+const RECENT_INSTRUMENTS_KEY = 'tradesmart_recent_chart_instruments_v1';
+const MAX_RECENT_INSTRUMENTS = 6;
+const SYMBOL_REGEX = /^[A-Z0-9._&-]{1,24}$/;
+
+export interface StockChartsPageProps {
+  previewTier: SubscriptionTier;
+  initialExchange?: ExchangeCode;
+  initialSymbol?: string;
+  onNavigate: (route: NavRouteId | 'login' | 'register') => void;
+}
+
+function loadRecentInstruments(): ChartInstrumentRef[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(RECENT_INSTRUMENTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is ChartInstrumentRef =>
+          item &&
+          (item.exchange === 'NSE' || item.exchange === 'BSE') &&
+          typeof item.symbol === 'string' &&
+          SYMBOL_REGEX.test(item.symbol),
+      )
+      .slice(0, MAX_RECENT_INSTRUMENTS);
+  } catch {
+    return [];
+  }
+}
+
+function persistRecentInstruments(items: ChartInstrumentRef[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      RECENT_INSTRUMENTS_KEY,
+      JSON.stringify(items.slice(0, MAX_RECENT_INSTRUMENTS)),
+    );
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+interface ChartLoadErrorState {
+  code: string;
+  status: number;
+  message: string;
+}
+
+export function StockChartsPage({
+  previewTier,
+  initialExchange,
+  initialSymbol,
+  onNavigate,
+}: StockChartsPageProps) {
+  const { user, accessToken, plan, isAuthenticated, executeWithAuth } = useAuth();
+  const canvasRef = useRef<TradingChartCanvasHandle | null>(null);
+  const searchBoxRef = useRef<HTMLDivElement | null>(null);
+
+  // Selected instrument (exchange-qualified; never claims listing until verified)
+  const [instrument, setInstrument] = useState<ChartInstrumentRef>(() => ({
+    exchange: initialExchange ?? 'NSE',
+    symbol: (initialSymbol ?? 'TCS').trim().toUpperCase(),
+    companyName: null,
+  }));
+
+  // Sync deep-linked exchange/symbol prop updates
+  useEffect(() => {
+    if (initialExchange && initialSymbol) {
+      const clean = initialSymbol.trim().toUpperCase();
+      if (SYMBOL_REGEX.test(clean)) {
+        setInstrument((prev) =>
+          prev.exchange === initialExchange && prev.symbol === clean
+            ? prev
+            : { exchange: initialExchange, symbol: clean, companyName: null },
+        );
+      }
+    }
+  }, [initialExchange, initialSymbol]);
+
+  // Provider capability report
+  const [providerReport, setProviderReport] = useState<ProviderStatusReportDto | null>(null);
+
+  // Instrument search state
+  const [searchExchange, setSearchExchange] = useState<'ALL' | ExchangeCode>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchResults, setSearchResults] = useState<InstrumentDirectoryRecordDto[]>([]);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [recentInstruments, setRecentInstruments] = useState<ChartInstrumentRef[]>(loadRecentInstruments);
+
+  // Verified market data state
+  const [timeframe, setTimeframe] = useState<ChartIntervalDto>('1D');
+  const [chartType, setChartType] = useState<ChartVisualType>('candlestick');
+  const [series, setSeries] = useState<HistoricalCandleSeriesDto | null>(null);
+  const [quote, setQuote] = useState<NormalizedMarketQuoteDto | null>(null);
+  const [instrumentDetail, setInstrumentDetail] = useState<InstrumentDirectoryRecordDto | null>(null);
+  const [loadingChart, setLoadingChart] = useState(false);
+  const [chartError, setChartError] = useState<ChartLoadErrorState | null>(null);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+
+  // Indicators, Volume, Crosshair, Drawings, Fullscreen
+  const [indicators, setIndicators] = useState<IndicatorConfig[]>(DEFAULT_INDICATORS);
+  const [indicatorPanelOpen, setIndicatorPanelOpen] = useState(false);
+  const [showVolume, setShowVolume] = useState(true);
+  const [crosshair, setCrosshair] = useState<CrosshairInspection | null>(null);
+  const [drawingTool, setDrawingTool] = useState<DrawingToolMode>('crosshair');
+  const [drawingsByInstrument, setDrawingsByInstrument] = useState<Record<string, ChartDrawing[]>>({});
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [chartHeight, setChartHeight] = useState(520);
+
+  // Watchlist integration state
+  const [watchlists, setWatchlists] = useState<WatchlistWithItemsDto[]>([]);
+  const [selectedWatchlistId, setSelectedWatchlistId] = useState('');
+  const [watchlistBusy, setWatchlistBusy] = useState(false);
+  const [watchlistFeedback, setWatchlistFeedback] = useState<string | null>(null);
+  const [watchlistError, setWatchlistError] = useState<string | null>(null);
+
+  const activeProviderCap = useMemo(() => {
+    if (!providerReport) return null;
+    return (
+      providerReport.providers.find((p) => p.providerId === providerReport.activeProviderId) ?? null
+    );
+  }, [providerReport]);
+
+  const providerConfigured = Boolean(providerReport?.runtimeFeedConfigured);
+  const providerSupportedIntervals = activeProviderCap?.supportedIntervals ?? null;
+
+  // Strictly server-driven entitlement resolution (guest preview switcher NEVER overrides real server tier)
+  const entitlements = useMemo(
+    () =>
+      resolveChartEntitlements({
+        authenticatedUserTier: isAuthenticated && user ? user.tier : null,
+        plan: isAuthenticated ? plan : null,
+        providerSupportedIntervals,
+      }),
+    [isAuthenticated, user, plan, providerSupportedIntervals],
+  );
+
+  // Responsive chart height matching desktop/tablet/mobile viewports
+  useEffect(() => {
+    const updateHeight = () => {
+      if (isFullscreen) {
+        setChartHeight(Math.max(420, window.innerHeight - 280));
+        return;
+      }
+      if (window.innerWidth < 640) {
+        setChartHeight(360);
+      } else if (window.innerWidth < 1024) {
+        setChartHeight(440);
+      } else {
+        setChartHeight(520);
+      }
+    };
+    updateHeight();
+    window.addEventListener('resize', updateHeight);
+    return () => window.removeEventListener('resize', updateHeight);
+  }, [isFullscreen]);
+
+  // Close search dropdown on outside click
+  useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+        setSearchOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, []);
+
+  // Load provider capability report once on mount
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchProviderStatusReport(controller.signal)
+      .then(setProviderReport)
+      .catch(() => {
+        // Keep null; chart endpoint itself will report honest provider error
+      });
+    return () => controller.abort();
+  }, []);
+
+  // Load authenticated user's persistent watchlists
+  const loadWatchlists = useCallback(async () => {
+    if (!isAuthenticated) {
+      setWatchlists([]);
+      setSelectedWatchlistId('');
+      return;
+    }
+    try {
+      const res = await executeWithAuth((token) => fetchWatchlists(token));
+      setWatchlists(res.watchlists);
+      setSelectedWatchlistId((prev) =>
+        prev && res.watchlists.some((w) => w.id === prev)
+          ? prev
+          : res.watchlists[0]?.id ?? '',
+      );
+    } catch {
+      // Non-fatal on chart view
+    }
+  }, [executeWithAuth, isAuthenticated]);
+
+  useEffect(() => {
+    void loadWatchlists();
+  }, [loadWatchlists]);
+
+  // Debounced verified instrument search with AbortController cancellation
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setSearchLoading(false);
+      setSearchResults([]);
+      setSearchError(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    setSearchLoading(true);
+    setSearchError(null);
+
+    const timer = setTimeout(() => {
+      searchMarketInstruments(
+        { q: trimmed, exchange: searchExchange, page: 1, limit: 12 },
+        controller.signal,
+      )
+        .then((res) => {
+          setSearchResults(res.items);
+          if (res.items.length === 0) {
+            setSearchError(`No verified NSE/BSE instruments found matching "${trimmed}".`);
+          }
+        })
+        .catch((err: unknown) => {
+          if (err instanceof Error && err.name === 'AbortError') return;
+          setSearchResults([]);
+          if (err instanceof ApiHttpError && err.code === 'PROVIDER_NOT_CONFIGURED') {
+            setSearchError('Chart data unavailable — configure a verified market data provider.');
+          } else {
+            setSearchError(err instanceof Error ? err.message : 'Unable to search instrument master.');
+          }
+        })
+        .finally(() => {
+          setSearchLoading(false);
+        });
+    }, 240);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [searchQuery, searchExchange]);
+
+  // Load historical candles, verified quote, and instrument details with cancellation on instrument/timeframe change
+  useEffect(() => {
+    const controller = new AbortController();
+    const tfDef = CHART_TIMEFRAMES.find((t) => t.id === timeframe) ?? CHART_TIMEFRAMES[6];
+    const isManualRefresh = refreshNonce > 0;
+
+    setLoadingChart(true);
+    setChartError(null);
+    setCrosshair(null);
+
+    const loadAll = async () => {
+      try {
+        const [historyOutcome, quoteOutcome, detailOutcome] = await Promise.allSettled([
+          fetchHistoricalCandles(
+            {
+              exchange: instrument.exchange,
+              symbol: instrument.symbol,
+              interval: timeframe,
+              limit: tfDef.defaultLimit,
+              refresh: isManualRefresh,
+            },
+            accessToken,
+            controller.signal,
+          ),
+          fetchMarketQuote(instrument.exchange, instrument.symbol, isManualRefresh, controller.signal),
+          fetchInstrumentDetail(instrument.exchange, instrument.symbol, controller.signal),
+        ]);
+
+        if (controller.signal.aborted) return;
+
+        if (detailOutcome.status === 'fulfilled') {
+          setInstrumentDetail(detailOutcome.value.instrument);
+          const verifiedName = detailOutcome.value.instrument.companyName;
+          setInstrument((prev) =>
+            prev.exchange === instrument.exchange &&
+            prev.symbol === instrument.symbol &&
+            prev.companyName !== verifiedName
+              ? {
+                  ...prev,
+                  companyName: verifiedName,
+                  instrumentType: detailOutcome.value.instrument.instrumentType,
+                  isin: detailOutcome.value.instrument.isin,
+                }
+              : prev,
+          );
+          setRecentInstruments((prev) => {
+            const next: ChartInstrumentRef[] = [
+              {
+                exchange: instrument.exchange,
+                symbol: instrument.symbol,
+                companyName: verifiedName,
+                instrumentType: detailOutcome.value.instrument.instrumentType,
+                isin: detailOutcome.value.instrument.isin,
+              },
+              ...prev.filter(
+                (r) => !(r.exchange === instrument.exchange && r.symbol === instrument.symbol),
+              ),
+            ].slice(0, MAX_RECENT_INSTRUMENTS);
+            persistRecentInstruments(next);
+            return next;
+          });
+        } else {
+          setInstrumentDetail(null);
+        }
+
+        if (quoteOutcome.status === 'fulfilled') {
+          setQuote(quoteOutcome.value.quote);
+          const qName = quoteOutcome.value.quote.companyName;
+          if (qName) {
+            setInstrument((prev) =>
+              prev.companyName ? prev : { ...prev, companyName: qName },
+            );
+          }
+        } else {
+          setQuote(null);
+        }
+
+        if (historyOutcome.status === 'fulfilled') {
+          setSeries(historyOutcome.value.series);
+          setChartError(null);
+        } else {
+          const reason = historyOutcome.reason;
+          if (reason instanceof Error && reason.name === 'AbortError') return;
+          setSeries(null);
+          if (reason instanceof ApiHttpError) {
+            setChartError({
+              code: reason.code,
+              status: reason.status,
+              message: reason.message,
+            });
+          } else {
+            setChartError({
+              code: 'NETWORK_ERROR',
+              status: 0,
+              message: reason instanceof Error ? reason.message : 'Unable to fetch historical candle data.',
+            });
+          }
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoadingChart(false);
+        }
+      }
+    };
+
+    void loadAll();
+    return () => controller.abort();
+  }, [instrument.exchange, instrument.symbol, timeframe, accessToken, refreshNonce]);
+
+  const selectInstrument = useCallback(
+    (exchange: ExchangeCode, symbol: string, companyName?: string | null) => {
+      const clean = symbol.trim().toUpperCase();
+      if (!SYMBOL_REGEX.test(clean)) return;
+      setInstrument({ exchange, symbol: clean, companyName: companyName ?? null });
+      setSearchOpen(false);
+      setSearchQuery('');
+      setSelectedDrawingId(null);
+      setWatchlistFeedback(null);
+      setWatchlistError(null);
+      if (typeof window !== 'undefined') {
+        window.location.hash = `#/stock-charts?exchange=${encodeURIComponent(exchange)}&symbol=${encodeURIComponent(clean)}`;
+      }
+    },
+    [],
+  );
+
+  // Enforce entitlement cap when switching to Free tier
+  const effectiveIndicators = useMemo(() => {
+    let enabledSeen = 0;
+    return indicators.map((ind) => {
+      const allowedKind = entitlements.allowedIndicatorKinds.includes(ind.kind);
+      if (!allowedKind || !ind.enabled) {
+        return { ...ind, enabled: false };
+      }
+      enabledSeen++;
+      if (enabledSeen > entitlements.maxIndicatorsPerChart) {
+        return { ...ind, enabled: false };
+      }
+      return ind;
+    });
+  }, [indicators, entitlements]);
+
+  const sanitized = useMemo(() => sanitizeCandles(series?.candles ?? []), [series]);
+  const activeTimeframeDef =
+    CHART_TIMEFRAMES.find((tf) => tf.id === timeframe) ?? CHART_TIMEFRAMES[6];
+
+  const indicatorBundle = useMemo(
+    () =>
+      computeWorkspaceIndicators(
+        sanitized.candles,
+        effectiveIndicators,
+        activeTimeframeDef.intraday,
+      ),
+    [sanitized.candles, effectiveIndicators, activeTimeframeDef.intraday],
+  );
+
+  const instrumentKey = `${instrument.exchange}:${instrument.symbol}`;
+  const currentDrawings = drawingsByInstrument[instrumentKey] ?? [];
+
+  const handleAddDrawing = useCallback(
+    (drawing: ChartDrawing) => {
+      setDrawingsByInstrument((prev) => ({
+        ...prev,
+        [instrumentKey]: [...(prev[instrumentKey] ?? []), drawing],
+      }));
+      setSelectedDrawingId(drawing.id);
+      setDrawingTool('crosshair');
+    },
+    [instrumentKey],
+  );
+
+  const handleRemoveSelectedDrawing = () => {
+    if (!selectedDrawingId) return;
+    setDrawingsByInstrument((prev) => ({
+      ...prev,
+      [instrumentKey]: (prev[instrumentKey] ?? []).filter((d) => d.id !== selectedDrawingId),
+    }));
+    setSelectedDrawingId(null);
+  };
+
+  const handleClearDrawings = () => {
+    setDrawingsByInstrument((prev) => ({ ...prev, [instrumentKey]: [] }));
+    setSelectedDrawingId(null);
+  };
+
+  const handleToggleIndicator = (id: string) => {
+    setIndicators((prev) => {
+      const target = prev.find((i) => i.id === id);
+      if (!target) return prev;
+      if (!target.enabled) {
+        const enabledCount = prev.filter(
+          (i) => i.enabled && entitlements.allowedIndicatorKinds.includes(i.kind),
+        ).length;
+        if (enabledCount >= entitlements.maxIndicatorsPerChart) return prev;
+      }
+      return prev.map((i) => (i.id === id ? { ...i, enabled: !i.enabled } : i));
+    });
+  };
+
+  const handleUpdateIndicator = (id: string, patch: Partial<IndicatorConfig>) => {
+    setIndicators((prev) => prev.map((i) => (i.id === id ? { ...i, ...patch } : i)));
+  };
+
+  const handleRemoveIndicator = (id: string) => {
+    setIndicators((prev) => prev.filter((i) => i.id !== id));
+  };
+
+  const handleAddIndicator = (kind: IndicatorKind) => {
+    const preset = DEFAULT_INDICATORS.find((d) => d.kind === kind);
+    const id = `${kind.toLowerCase()}-${Date.now()}`;
+    setIndicators((prev) => [
+      ...prev,
+      preset
+        ? { ...preset, id, enabled: true }
+        : { id, kind, enabled: true, color: '#38BDF8', period: 14 },
+    ]);
+  };
+
+  const handleAddCurrentToWatchlist = async () => {
+    if (!isAuthenticated || !selectedWatchlistId) return;
+    setWatchlistBusy(true);
+    setWatchlistFeedback(null);
+    setWatchlistError(null);
+    try {
+      const res = await executeWithAuth((token) =>
+        addWatchlistSymbol(token, selectedWatchlistId, {
+          exchange: instrument.exchange,
+          symbol: instrument.symbol,
+        }),
+      );
+      setWatchlistFeedback(res.validation.notice);
+      await loadWatchlists();
+    } catch (err) {
+      setWatchlistError(err instanceof Error ? err.message : 'Unable to add symbol to watchlist.');
+    } finally {
+      setWatchlistBusy(false);
+    }
+  };
+
+  const handleRemoveCurrentFromWatchlist = async (watchlistId: string, itemId: string) => {
+    setWatchlistBusy(true);
+    setWatchlistFeedback(null);
+    setWatchlistError(null);
+    try {
+      await executeWithAuth((token) => removeWatchlistSymbol(token, watchlistId, itemId));
+      setWatchlistFeedback(`Removed ${instrument.exchange}:${instrument.symbol} from watchlist.`);
+      await loadWatchlists();
+    } catch (err) {
+      setWatchlistError(err instanceof Error ? err.message : 'Unable to remove symbol.');
+    } finally {
+      setWatchlistBusy(false);
+    }
+  };
+
+  // Header display values (strictly from verified quote/series — NEVER fabricated)
+  const latestCandle =
+    sanitized.candles.length > 0 ? sanitized.candles[sanitized.candles.length - 1] : null;
+  const activeInspection: CrosshairInspection | null = useMemo(() => {
+    if (crosshair) return crosshair;
+    if (!latestCandle) return null;
+    const change = Number((latestCandle.close - latestCandle.open).toFixed(2));
+    const changePercent =
+      latestCandle.open > 0 ? Number(((change / latestCandle.open) * 100).toFixed(2)) : 0;
+    return {
+      time: latestCandle.time,
+      timestamp: latestCandle.timestamp,
+      open: latestCandle.open,
+      high: latestCandle.high,
+      low: latestCandle.low,
+      close: latestCandle.close,
+      volume: latestCandle.volume,
+      change,
+      changePercent,
+      indicators: indicatorBundle.getValuesAtTime(latestCandle.time),
+    };
+  }, [crosshair, latestCandle, indicatorBundle]);
+
+  const headerPrice = quote?.lastPrice ?? latestCandle?.close ?? null;
+  const headerChange = quote?.change ?? null;
+  const headerChangePct = quote?.changePercent ?? null;
+  const headerProvenance = series?.provenance ?? quote?.provenance ?? null;
+  const headerFreshness = series?.freshness ?? quote?.freshness ?? 'UNAVAILABLE';
+  const isStale = headerFreshness === 'STALE';
+
+  const feedVisualState = (() => {
+    if (!headerProvenance) return 'awaiting_feed' as const;
+    if (headerProvenance.feedMode === 'LIVE' && headerProvenance.isLive && headerFreshness === 'FRESH') {
+      return 'live_licensed' as const;
+    }
+    return 'delayed' as const;
+  })();
+
+  const feedStatusText = (() => {
+    if (!headerProvenance) return 'Feed Unconfigured';
+    if (headerProvenance.feedMode === 'LIVE' && headerProvenance.isLive) {
+      return isStale ? 'LIVE (Stale)' : 'Verified Live';
+    }
+    if (headerProvenance.feedMode === 'DELAYED') {
+      return headerProvenance.delayMinutes
+        ? `Delayed (${headerProvenance.delayMinutes}m)`
+        : 'Delayed Feed';
+    }
+    if (headerProvenance.feedMode === 'HISTORICAL') {
+      return isStale ? 'Historical (Stale)' : 'Historical OHLCV';
+    }
+    return headerProvenance.feedMode;
+  })();
+
+  const activeWatchlistObj =
+    watchlists.find((w) => w.id === selectedWatchlistId) ?? watchlists[0] ?? null;
+  const isCurrentWatchlisted = Boolean(
+    activeWatchlistObj?.items.some(
+      (i) =>
+        i.exchange === instrument.exchange &&
+        i.symbol.toUpperCase() === instrument.symbol.toUpperCase(),
+    ),
+  );
+
+  const handleManualSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = searchQuery.trim().toUpperCase();
+    if (!raw) return;
+    if (searchResults.length > 0) {
+      const first = searchResults[0];
+      selectInstrument(first.exchange, first.symbol, first.companyName);
+      return;
+    }
+    const colonIdx = raw.indexOf(':');
+    if (colonIdx > 0) {
+      const exchPart = raw.slice(0, colonIdx);
+      const symPart = raw.slice(colonIdx + 1);
+      if ((exchPart === 'NSE' || exchPart === 'BSE') && SYMBOL_REGEX.test(symPart)) {
+        selectInstrument(exchPart, symPart, null);
+        return;
+      }
+    }
+    if (SYMBOL_REGEX.test(raw)) {
+      const fallbackExchange: ExchangeCode = searchExchange === 'BSE' ? 'BSE' : instrument.exchange;
+      selectInstrument(fallbackExchange, raw, null);
+    } else {
+      setSearchError('Enter a valid NSE/BSE ticker symbol (e.g., TCS, RELIANCE, or BSE:500325).');
+    }
+  };
+
+  const activeIndicatorCount = effectiveIndicators.filter((i) => i.enabled).length;
+  const guestPreviewPaidMismatch = !isAuthenticated && previewTier === 'PAID';
+
+  const errorBannerContent = (() => {
+    if (!chartError) return null;
+    if (chartError.code === 'PROVIDER_NOT_CONFIGURED') {
+      return {
+        title: 'Chart data unavailable — configure a verified market data provider.',
+        detail:
+          'Configure Twelve Data, Zerodha Kite Connect, or Upstox v2 server credentials in .env to render verified NSE/BSE OHLCV candles. No synthetic or mock chart bars are displayed.',
+        canUpgrade: false,
+      };
+    }
+    if (chartError.code === 'SUBSCRIPTION_TIER_REQUIRED') {
+      return {
+        title: 'Paid Intelligence Subscription Required (Server-Enforced)',
+        detail: chartError.message,
+        canUpgrade: true,
+      };
+    }
+    if (chartError.code === 'CAPABILITY_NOT_SUPPORTED') {
+      return {
+        title: `Timeframe "${activeTimeframeDef.fullLabel}" Unavailable from Active Provider`,
+        detail: chartError.message,
+        canUpgrade: false,
+      };
+    }
+    if (chartError.code === 'SYMBOL_NOT_FOUND') {
+      return {
+        title: `Instrument ${instrument.exchange}:${instrument.symbol} Not Found`,
+        detail:
+          'This symbol was not found in the active exchange directory. Verify the NSE/BSE exchange selection or search for a listed ticker.',
+        canUpgrade: false,
+      };
+    }
+    if (chartError.code === 'RATE_LIMITED') {
+      return {
+        title: 'Provider Rate Limit Reached',
+        detail: 'Upstream market data provider throttled requests. Please retry after a brief pause.',
+        canUpgrade: false,
+      };
+    }
+    if (chartError.code === 'INVALID_RESPONSE') {
+      return {
+        title: 'Upstream OHLCV Validation Failed',
+        detail: chartError.message,
+        canUpgrade: false,
+      };
+    }
+    return {
+      title: 'Unable to Load Verified Historical Candles',
+      detail: chartError.message,
+      canUpgrade: false,
+    };
+  })();
+
+  return (
+    <div
+      className={
+        isFullscreen
+          ? 'fixed inset-0 z-[var(--ts-z-overlay)] overflow-y-auto bg-[var(--ts-bg-canvas)] p-3 sm:p-5'
+          : ''
+      }
+    >
+      <ResponsiveContainer className="space-y-4">
+        {/* Top Instrument Search & Quick Selector Bar */}
+        <GlassCard padding="sm" className="space-y-3">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <form
+              onSubmit={handleManualSearchSubmit}
+              className="flex flex-1 flex-col gap-2 sm:flex-row sm:items-center"
+            >
+              <div className="w-full sm:w-32 shrink-0">
+                <Select
+                  aria-label="Search exchange filter"
+                  compact
+                  value={searchExchange}
+                  onChange={(val) => setSearchExchange(val as 'ALL' | ExchangeCode)}
+                  options={[
+                    { value: 'ALL', label: 'NSE & BSE' },
+                    { value: 'NSE', label: 'NSE Only' },
+                    { value: 'BSE', label: 'BSE Only' },
+                  ]}
+                />
+              </div>
+
+              <div ref={searchBoxRef} className="relative flex-1 min-w-0 sm:max-w-md">
+                <div className="relative flex items-center">
+                  <Search
+                    className="pointer-events-none absolute left-3 h-4 w-4 text-[var(--ts-text-muted)]"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    aria-label="Search NSE or BSE company name or stock symbol"
+                    placeholder="Search company or symbol (TCS, RELIANCE, 500325)..."
+                    value={searchQuery}
+                    onFocus={() => setSearchOpen(true)}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setSearchOpen(true);
+                    }}
+                    className="w-full rounded-lg border border-[var(--ts-border-default)] bg-[var(--ts-bg-elevated)] py-2 pl-9 pr-3 text-xs text-white placeholder:text-[var(--ts-text-subtle)] focus:border-[var(--ts-border-focus)]"
+                  />
+                </div>
+
+                {searchOpen && (searchQuery.trim().length > 0 || searchResults.length > 0) && (
+                  <div
+                    role="listbox"
+                    aria-label="Instrument search suggestions"
+                    className="absolute left-0 right-0 top-full z-[var(--ts-z-dropdown)] mt-1.5 max-h-72 overflow-y-auto rounded-lg border border-[var(--ts-border-default)] bg-[var(--ts-bg-elevated)] shadow-[var(--ts-shadow-elevated)]"
+                  >
+                    {searchLoading ? (
+                      <div className="p-3">
+                        <LoadingSkeleton variant="line" rows={2} label="Searching verified instrument master" />
+                      </div>
+                    ) : searchResults.length > 0 ? (
+                      <ul className="divide-y divide-[var(--ts-border-subtle)]">
+                        {searchResults.map((item) => (
+                          <li key={item.instrumentId}>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                selectInstrument(item.exchange, item.symbol, item.companyName)
+                              }
+                              className="flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left text-xs hover:bg-[var(--ts-bg-surface)]"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-semibold text-white">{item.symbol}</span>
+                                  <span className="text-emerald-400">{item.exchange}</span>
+                                  <span className="text-[11px] text-[var(--ts-text-subtle)]">
+                                    {item.instrumentType}
+                                  </span>
+                                </div>
+                                <p className="truncate text-[var(--ts-text-muted)]">{item.companyName}</p>
+                              </div>
+                              {item.isin && (
+                                <span className="hidden sm:inline text-[11px] text-[var(--ts-text-subtle)] ts-tabular shrink-0">
+                                  {item.isin}
+                                </span>
+                              )}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <div className="p-3 text-xs text-[var(--ts-text-muted)]">
+                        {searchError ?? 'Type a company name or NSE/BSE ticker symbol.'}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <Select
+                  aria-label="Active chart exchange"
+                  compact
+                  value={instrument.exchange}
+                  onChange={(val) => selectInstrument(val as ExchangeCode, instrument.symbol, null)}
+                  options={[
+                    { value: 'NSE', label: 'NSE' },
+                    { value: 'BSE', label: 'BSE' },
+                  ]}
+                />
+                <SecondaryButton type="submit" size="sm">
+                  Load
+                </SecondaryButton>
+              </div>
+            </form>
+
+            {/* Tier & Server Verification Context */}
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <TierBadge tier={entitlements.tier} />
+              <span className="text-[var(--ts-text-muted)] ts-tabular">
+                Indicators: {activeIndicatorCount}/{entitlements.maxIndicatorsPerChart}
+              </span>
+            </div>
+          </div>
+
+          {/* Recently Viewed Verified Instruments */}
+          {recentInstruments.length > 0 && (
+            <div className="flex items-center gap-2 overflow-x-auto border-t border-[var(--ts-border-subtle)] pt-2 text-xs ts-no-scrollbar">
+              <span className="shrink-0 text-[11px] text-[var(--ts-text-subtle)]">Recent:</span>
+              {recentInstruments.map((rec) => {
+                const isCurrent =
+                  rec.exchange === instrument.exchange && rec.symbol === instrument.symbol;
+                return (
+                  <button
+                    key={`${rec.exchange}:${rec.symbol}`}
+                    type="button"
+                    onClick={() => selectInstrument(rec.exchange, rec.symbol, rec.companyName)}
+                    className={[
+                      'shrink-0 whitespace-nowrap rounded-md border px-2 py-1 text-xs transition-colors',
+                      isCurrent
+                        ? 'border-[var(--ts-border-emerald)] bg-[var(--ts-color-primary-muted)] text-emerald-300'
+                        : 'border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] text-[var(--ts-text-secondary)] hover:text-white',
+                    ].join(' ')}
+                  >
+                    {rec.exchange}:{rec.symbol}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </GlassCard>
+
+        {/* Guest Preview Notice (Prevents illusion of bypassing backend entitlements) */}
+        {guestPreviewPaidMismatch && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-4 py-2 text-xs text-amber-200"
+          >
+            <span>
+              Guest UI preview mode does not unlock server-enforced Paid chart entitlements (such as 1-minute historical
+              candles or advanced indicator tiers). Sign in with a Paid account to access Paid features.
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigate('plans-pricing')}
+              className="font-medium text-emerald-300 hover:text-emerald-200 whitespace-nowrap"
+            >
+              View Plans →
+            </button>
+          </div>
+        )}
+
+        {/* Selected Instrument Header */}
+        <GlassCard padding="md" className="space-y-3">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-lg font-bold text-white sm:text-xl truncate">
+                  {instrumentDetail?.companyName ??
+                    quote?.companyName ??
+                    instrument.companyName ??
+                    `${instrument.exchange}:${instrument.symbol}`}
+                </h1>
+                <span className="text-xs font-medium text-emerald-400 ts-tabular whitespace-nowrap">
+                  {instrument.exchange}:{instrument.symbol}
+                </span>
+                <MarketStatusBadge state={feedVisualState} label={feedStatusText} />
+              </div>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--ts-text-muted)]">
+                <span>
+                  Source: <strong className="text-slate-200">{headerProvenance?.sourceName ?? 'Unconfigured'}</strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="ts-tabular">
+                  Updated:{' '}
+                  {headerProvenance
+                    ? formatIstTimestamp(
+                        headerProvenance.sourceTimestamp ??
+                          headerProvenance.exchangeTimestamp ??
+                          headerProvenance.marketTimestamp,
+                      )
+                    : 'Not synced'}
+                </span>
+                {series?.isCached && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>Cached response</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[var(--ts-border-subtle)] pt-3 lg:border-t-0 lg:pt-0">
+              <div>
+                <div className="flex items-baseline gap-2.5">
+                  <span className="text-2xl font-bold text-white ts-tabular">
+                    {headerPrice !== null ? formatInrAmount(headerPrice) : 'Unavailable'}
+                  </span>
+                  {headerChangePct !== null ? (
+                    <ProfitLossBadge
+                      direction={
+                        headerChangePct > 0
+                          ? 'positive'
+                          : headerChangePct < 0
+                            ? 'negative'
+                            : 'neutral'
+                      }
+                      valueText={`${headerChange !== null ? `${headerChange > 0 ? '+' : ''}${headerChange.toFixed(2)} ` : ''}(${headerChangePct > 0 ? '+' : ''}${headerChangePct.toFixed(2)}%)`}
+                    />
+                  ) : (
+                    <span className="text-xs text-[var(--ts-text-subtle)] ts-tabular">
+                      Change unavailable
+                    </span>
+                  )}
+                </div>
+                {headerProvenance && !headerProvenance.isLive && (
+                  <p className="mt-0.5 text-[11px] text-[var(--ts-text-subtle)]">
+                    {headerProvenance.feedMode === 'DELAYED'
+                      ? 'Delayed market quote — not real-time exchange tick data.'
+                      : 'Historical candle close — not a live real-time price.'}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <SecondaryButton
+                  size="sm"
+                  active={isCurrentWatchlisted}
+                  loading={watchlistBusy}
+                  leftIcon={<Bookmark className="h-3.5 w-3.5" aria-hidden="true" />}
+                  onClick={() => {
+                    if (!isAuthenticated) {
+                      onNavigate('login');
+                    } else if (isCurrentWatchlisted && activeWatchlistObj) {
+                      const entry = activeWatchlistObj.items.find(
+                        (i) =>
+                          i.exchange === instrument.exchange &&
+                          i.symbol.toUpperCase() === instrument.symbol.toUpperCase(),
+                      );
+                      if (entry) void handleRemoveCurrentFromWatchlist(activeWatchlistObj.id, entry.id);
+                    } else if (selectedWatchlistId) {
+                      void handleAddCurrentToWatchlist();
+                    } else {
+                      onNavigate('watchlist');
+                    }
+                  }}
+                >
+                  {isCurrentWatchlisted ? 'Watchlisted' : 'Watchlist'}
+                </SecondaryButton>
+
+                <IconButton
+                  size="sm"
+                  label="Refresh market data"
+                  icon={<RefreshCw className={`h-4 w-4 ${loadingChart ? 'animate-spin' : ''}`} aria-hidden="true" />}
+                  onClick={() => setRefreshNonce((n) => n + 1)}
+                />
+
+                <IconButton
+                  size="sm"
+                  active={isFullscreen}
+                  label={isFullscreen ? 'Exit fullscreen chart' : 'Fullscreen chart'}
+                  icon={
+                    isFullscreen ? (
+                      <Minimize2 className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <Maximize2 className="h-4 w-4" aria-hidden="true" />
+                    )
+                  }
+                  onClick={() => setIsFullscreen((prev) => !prev)}
+                />
+              </div>
+            </div>
+          </div>
+        </GlassCard>
+
+        {/* Stale Data Warning */}
+        {isStale && headerProvenance && (
+          <div
+            role="alert"
+            className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+            <span>
+              Stale data notice: latest verified candle timestamp is{' '}
+              <strong className="ts-tabular">
+                {formatIstTimestamp(headerProvenance.exchangeTimestamp ?? headerProvenance.marketTimestamp)}
+              </strong>
+              . Do not interpret stale historical candles as current live market prices.
+            </span>
+          </div>
+        )}
+
+        {/* Main Workspace Grid: Chart Column + Side Panel */}
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1fr_320px] items-start">
+          {/* Main Chart Area */}
+          <GlassCard padding="md" className="min-w-0 space-y-3">
+            {/* Chart Controls Toolbar (Compact on Mobile, Full on Desktop) */}
+            <div className="flex flex-col gap-2.5 border-b border-[var(--ts-border-subtle)] pb-3">
+              {/* Row 1: Chart Type + Timeframe */}
+              <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+                {/* Chart Type Selector */}
+                <div
+                  role="group"
+                  aria-label="Chart type selector"
+                  className="inline-flex items-center gap-1 overflow-x-auto rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] p-1 ts-no-scrollbar"
+                >
+                  {(
+                    [
+                      { id: 'candlestick', label: 'Candlestick' },
+                      { id: 'line', label: 'Line' },
+                      { id: 'area', label: 'Area' },
+                      { id: 'bar', label: 'Bar' },
+                    ] as Array<{ id: ChartVisualType; label: string }>
+                  ).map((ct) => {
+                    const allowed = entitlements.allowedChartTypes.includes(ct.id);
+                    const active = chartType === ct.id;
+                    return (
+                      <button
+                        key={ct.id}
+                        type="button"
+                        aria-pressed={active}
+                        title={allowed ? ct.label : `${ct.label} chart requires Paid Intelligence Tier`}
+                        onClick={() => {
+                          if (!allowed) {
+                            onNavigate('plans-pricing');
+                            return;
+                          }
+                          setChartType(ct.id);
+                        }}
+                        className={[
+                          'inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors',
+                          active
+                            ? 'bg-[var(--ts-bg-surface-active)] text-white'
+                            : allowed
+                              ? 'text-[var(--ts-text-muted)] hover:text-white'
+                              : 'text-[var(--ts-text-subtle)] hover:text-amber-300',
+                        ].join(' ')}
+                      >
+                        <span>{ct.label}</span>
+                        {!allowed && <Lock className="h-3 w-3 text-amber-400" aria-hidden="true" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Timeframe Selector (All 9 intervals with unambiguous labels) */}
+                <div
+                  role="group"
+                  aria-label="Chart timeframe selector"
+                  className="flex flex-wrap items-center gap-1 rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] p-1 sm:inline-flex sm:flex-nowrap sm:overflow-x-auto ts-no-scrollbar"
+                >
+                  {CHART_TIMEFRAMES.map((tf) => {
+                    const active = timeframe === tf.id;
+                    const supportedByProvider =
+                      !providerConfigured ||
+                      !providerSupportedIntervals ||
+                      providerSupportedIntervals.includes(tf.id);
+                    const paidLocked = tf.serverPaidOnly && !entitlements.isServerVerifiedPaid;
+
+                    return (
+                      <button
+                        key={tf.id}
+                        type="button"
+                        aria-pressed={active}
+                        title={
+                          !supportedByProvider
+                            ? `${tf.fullLabel} — Not supported by active provider`
+                            : paidLocked
+                              ? `${tf.fullLabel} — Paid Intelligence Tier (Server-enforced)`
+                              : tf.fullLabel
+                        }
+                        onClick={() => setTimeframe(tf.id)}
+                        className={[
+                          'inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium ts-tabular whitespace-nowrap shrink-0 transition-colors',
+                          active
+                            ? 'bg-[var(--ts-color-primary-muted)] text-emerald-300 border border-[var(--ts-border-emerald)]'
+                            : !supportedByProvider
+                              ? 'text-[var(--ts-text-subtle)] opacity-55 hover:opacity-80'
+                              : 'text-[var(--ts-text-muted)] hover:text-white',
+                        ].join(' ')}
+                      >
+                        <span>{tf.shortLabel}</span>
+                        {paidLocked && <Lock className="h-2.5 w-2.5 text-amber-400" aria-hidden="true" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Row 2: Indicators, Volume, Drawing Tools, Zoom Controls */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <SecondaryButton
+                    size="sm"
+                    active={indicatorPanelOpen}
+                    leftIcon={<SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />}
+                    onClick={() => setIndicatorPanelOpen((prev) => !prev)}
+                  >
+                    Indicators ({activeIndicatorCount})
+                  </SecondaryButton>
+
+                  <SecondaryButton
+                    size="sm"
+                    active={showVolume}
+                    leftIcon={<BarChart2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                    onClick={() => setShowVolume((prev) => !prev)}
+                  >
+                    Volume
+                  </SecondaryButton>
+
+                  <div
+                    role="toolbar"
+                    aria-label="Chart drawing tools"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] p-1"
+                  >
+                    <IconButton
+                      size="sm"
+                      active={drawingTool === 'crosshair'}
+                      label="Crosshair & select tool"
+                      icon={<Crosshair className="h-3.5 w-3.5" aria-hidden="true" />}
+                      onClick={() => setDrawingTool('crosshair')}
+                    />
+                    <IconButton
+                      size="sm"
+                      active={drawingTool === 'trendline'}
+                      label="Draw trendline (click 2 points)"
+                      icon={<TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />}
+                      onClick={() => setDrawingTool('trendline')}
+                    />
+                    <IconButton
+                      size="sm"
+                      active={drawingTool === 'horizontal'}
+                      label="Draw horizontal price line"
+                      icon={<Minus className="h-3.5 w-3.5" aria-hidden="true" />}
+                      onClick={() => setDrawingTool('horizontal')}
+                    />
+                    <button
+                      type="button"
+                      aria-pressed={drawingTool === 'support_resistance'}
+                      title="Annotate user Support / Resistance level (not financial advice)"
+                      onClick={() => setDrawingTool('support_resistance')}
+                      className={[
+                        'rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors',
+                        drawingTool === 'support_resistance'
+                          ? 'bg-[var(--ts-color-primary-muted)] text-emerald-300'
+                          : 'text-[var(--ts-text-muted)] hover:text-white',
+                      ].join(' ')}
+                    >
+                      S/R
+                    </button>
+                    {selectedDrawingId && (
+                      <IconButton
+                        size="sm"
+                        label="Remove selected drawing"
+                        icon={<Trash2 className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />}
+                        onClick={handleRemoveSelectedDrawing}
+                      />
+                    )}
+                    {currentDrawings.length > 0 && (
+                      <IconButton
+                        size="sm"
+                        label="Clear all drawings"
+                        icon={<Eraser className="h-3.5 w-3.5" aria-hidden="true" />}
+                        onClick={handleClearDrawings}
+                      />
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <IconButton
+                    size="sm"
+                    label="Zoom in chart"
+                    icon={<ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />}
+                    onClick={() => canvasRef.current?.zoomIn()}
+                  />
+                  <IconButton
+                    size="sm"
+                    label="Zoom out chart"
+                    icon={<ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />}
+                    onClick={() => canvasRef.current?.zoomOut()}
+                  />
+                  <IconButton
+                    size="sm"
+                    label="Reset chart zoom and scale"
+                    icon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
+                    onClick={() => canvasRef.current?.resetView()}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Expandable Technical Indicator Configuration Panel */}
+            {indicatorPanelOpen && (
+              <IndicatorControlsPanel
+                indicators={indicators}
+                entitlements={entitlements}
+                onToggleIndicator={handleToggleIndicator}
+                onUpdateIndicator={handleUpdateIndicator}
+                onRemoveIndicator={handleRemoveIndicator}
+                onAddIndicator={handleAddIndicator}
+                onResetDefaults={() => setIndicators(DEFAULT_INDICATORS)}
+                onClose={() => setIndicatorPanelOpen(false)}
+                onUpgradeClick={() => onNavigate('plans-pricing')}
+              />
+            )}
+
+            {/* Active Drawing Tool Hint & Session-Local Notice */}
+            {(drawingTool !== 'crosshair' || currentDrawings.length > 0) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] px-3 py-1.5 text-[11px] text-[var(--ts-text-muted)]">
+                <span>
+                  {drawingTool === 'trendline'
+                    ? 'Trendline tool active: click two points on the price chart (Esc to cancel).'
+                    : drawingTool === 'horizontal'
+                      ? 'Horizontal line tool active: click on the price chart to mark a level.'
+                      : drawingTool === 'support_resistance'
+                        ? 'Support/Resistance tool active: click below close for User Support or above close for User Resistance.'
+                        : `${currentDrawings.length} session-local drawing(s) on ${instrumentKey}. Click any line to select and remove.`}
+                </span>
+                <span className="text-[var(--ts-text-subtle)]">
+                  Session-local only · User-drawn annotations are not verified financial advice
+                </span>
+              </div>
+            )}
+
+            {/* OHLCV + Indicator Legend Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs ts-tabular text-[var(--ts-text-muted)]">
+              {activeInspection ? (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="text-slate-300">
+                    {formatUtcTimeToIst(activeInspection.time, activeTimeframeDef.intraday)}
+                  </span>
+                  <span>
+                    O <strong className="text-white">{formatChartPrice(activeInspection.open)}</strong>
+                  </span>
+                  <span>
+                    H <strong className="text-emerald-300">{formatChartPrice(activeInspection.high)}</strong>
+                  </span>
+                  <span>
+                    L <strong className="text-rose-300">{formatChartPrice(activeInspection.low)}</strong>
+                  </span>
+                  <span>
+                    C <strong className="text-white">{formatChartPrice(activeInspection.close)}</strong>
+                  </span>
+                  <span>
+                    Vol{' '}
+                    <strong className="text-slate-200">
+                      {formatVolumeCompact(activeInspection.volume)}
+                    </strong>
+                  </span>
+                </div>
+              ) : (
+                <span>
+                  {activeTimeframeDef.fullLabel} · OHLCV values display when verified candles load
+                </span>
+              )}
+
+              {activeInspection && Object.keys(activeInspection.indicators).length > 0 && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                  {Object.entries(activeInspection.indicators).map(([label, val]) => (
+                    <span key={label} className="text-sky-300">
+                      {label}: <strong className="text-white">{val}</strong>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Chart Viewport / Honest State Handling */}
+            {loadingChart ? (
+              <div
+                style={{ height: `${chartHeight}px` }}
+                className="flex flex-col items-center justify-center rounded-lg border border-[var(--ts-border-subtle)] bg-[#070B12] p-6"
+              >
+                <LoadingSkeleton
+                  variant="card"
+                  label={`Loading verified ${activeTimeframeDef.fullLabel} candles for ${instrumentKey}`}
+                />
+              </div>
+            ) : errorBannerContent ? (
+              <div
+                style={{ minHeight: `${Math.min(chartHeight, 380)}px` }}
+                className="flex flex-col items-center justify-center rounded-lg border border-[var(--ts-border-subtle)] bg-[#070B12] p-6 text-center"
+              >
+                <AlertTriangle className="h-7 w-7 text-amber-400" aria-hidden="true" />
+                <h2 className="mt-3 text-base font-semibold text-white">
+                  {errorBannerContent.title}
+                </h2>
+                <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-[var(--ts-text-muted)]">
+                  {errorBannerContent.detail}
+                </p>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  <SecondaryButton
+                    size="sm"
+                    leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+                    onClick={() => setRefreshNonce((n) => n + 1)}
+                  >
+                    Retry
+                  </SecondaryButton>
+                  {errorBannerContent.canUpgrade && (
+                    <PrimaryButton size="sm" onClick={() => onNavigate('plans-pricing')}>
+                      Compare Free vs Paid Plans
+                    </PrimaryButton>
+                  )}
+                  {timeframe !== '1D' && (
+                    <SecondaryButton size="sm" onClick={() => setTimeframe('1D')}>
+                      Switch to 1D
+                    </SecondaryButton>
+                  )}
+                </div>
+              </div>
+            ) : sanitized.candles.length === 0 ? (
+              <div
+                style={{ minHeight: `${Math.min(chartHeight, 360)}px` }}
+                className="flex flex-col items-center justify-center rounded-lg border border-[var(--ts-border-subtle)] bg-[#070B12] p-6 text-center"
+              >
+                <h2 className="text-sm font-semibold text-white">
+                  No verified historical candles returned for {instrumentKey} ({activeTimeframeDef.shortLabel})
+                </h2>
+                <p className="mt-1.5 max-w-md text-xs text-[var(--ts-text-muted)]">
+                  {series?.missingIntervalsNote ??
+                    'The active provider returned an empty dataset for this interval. TradeSmart AI never generates artificial candles.'}
+                </p>
+                <div className="mt-4">
+                  <SecondaryButton size="sm" onClick={() => setRefreshNonce((n) => n + 1)}>
+                    Retry Request
+                  </SecondaryButton>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <TradingChartCanvas
+                  ref={canvasRef}
+                  candles={sanitized.candles}
+                  chartType={chartType}
+                  isIntraday={activeTimeframeDef.intraday}
+                  showVolume={showVolume}
+                  hasVolumeData={sanitized.hasVolumeData}
+                  indicators={indicatorBundle}
+                  drawings={currentDrawings}
+                  activeDrawingTool={drawingTool}
+                  selectedDrawingId={selectedDrawingId}
+                  height={chartHeight}
+                  onAddDrawing={handleAddDrawing}
+                  onSelectDrawing={setSelectedDrawingId}
+                  onCrosshairInspect={setCrosshair}
+                />
+
+                {/* Honest data-quality notices (missing volume, rejected bars, intraday gaps) */}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ts-text-subtle)]">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span className="ts-tabular">
+                      Bars: {sanitized.candles.length} ({activeTimeframeDef.fullLabel})
+                    </span>
+                    {showVolume && !sanitized.hasVolumeData && (
+                      <span className="text-amber-300">
+                        Volume unavailable from active provider for this interval (no synthetic volume plotted).
+                      </span>
+                    )}
+                    {sanitized.rejectedCount > 0 && (
+                      <span className="text-amber-300">
+                        {sanitized.rejectedCount} malformed bar(s) filtered.
+                      </span>
+                    )}
+                    {series?.missingIntervalsNote && (
+                      <span className="text-sky-300">{series.missingIntervalsNote}</span>
+                    )}
+                  </div>
+                  <span>IST (Asia/Kolkata) · INR (₹)</span>
+                </div>
+              </div>
+            )}
+          </GlassCard>
+
+          {/* Responsive Side Panel */}
+          <ChartSidePanel
+            instrument={instrument}
+            instrumentDetail={instrumentDetail}
+            quote={quote}
+            series={series}
+            indicatorSummaries={indicatorBundle.summaries}
+            isAuthenticated={isAuthenticated}
+            watchlists={watchlists}
+            selectedWatchlistId={selectedWatchlistId}
+            watchlistBusy={watchlistBusy}
+            watchlistFeedback={watchlistFeedback}
+            watchlistError={watchlistError}
+            onSelectWatchlistId={setSelectedWatchlistId}
+            onAddCurrentToWatchlist={() => void handleAddCurrentToWatchlist()}
+            onRemoveCurrentFromWatchlist={(wlId, itemId) =>
+              void handleRemoveCurrentFromWatchlist(wlId, itemId)
+            }
+            onSelectInstrument={selectInstrument}
+            onNavigate={onNavigate}
+          />
+        </div>
+      </ResponsiveContainer>
+    </div>
+  );
+}

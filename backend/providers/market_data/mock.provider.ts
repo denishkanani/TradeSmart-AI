@@ -119,6 +119,7 @@ export class MockMarketDataProvider implements MarketDataProvider {
       displayName: 'Deterministic Mock Fixture Provider (Dev/Test Only)',
       supportedExchanges: ['NSE', 'BSE'],
       supportedModes: ['MOCK'],
+      supportedIntervals: ['1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M'],
       requiresPaidLicenseForLive: false,
       commercialRedistributionAllowed: false,
       isConfigured: true,

@@ -18,6 +18,12 @@ import {
   parseStockSymbol,
 } from '../schemas/phase4.schema';
 import type { MarketDataService } from '../services/market_data/marketData.service';
+import type { ScreenerService } from '../services/screener/screener.service';
+import {
+  validateWatchlistItemNotes,
+  validateWatchlistQueryParams,
+} from '../schemas/screener.schema';
+import type { ComparisonPeriod } from '../services/screener/screener.types';
 import { EntitlementService } from '../services/subscription/entitlement.service';
 
 export function createWatchlistRouter(
@@ -25,6 +31,7 @@ export function createWatchlistRouter(
   authService: AuthService,
   repository: PersistenceRepository,
   marketDataService?: MarketDataService,
+  screenerService?: ScreenerService,
 ): Router {
   const router = Router();
   const authGuard = createAuthGuard(authService);
@@ -43,6 +50,12 @@ export function createWatchlistRouter(
 
   router.get('/watchlists', authGuard, async (req: AuthenticatedRequest, res, next) => {
     try {
+      const queryParams = validateWatchlistQueryParams({
+        sortBy: req.query.sortBy,
+        sortDir: req.query.sortDir,
+        q: req.query.q,
+      });
+
       const watchlists = await repository.listUserWatchlists(req.auth!.userId);
       const quota = entitlements.checkQuota(req.auth!.tier, 'watchlists', watchlists.length);
 
@@ -62,21 +75,68 @@ export function createWatchlistRouter(
             pricesByKey: {},
           };
 
-      const enrichedWatchlists = watchlists.map((wl) => ({
-        ...wl,
-        items: wl.items.map((item) => {
+      const searchLower = queryParams.searchQuery.toLowerCase();
+      const sortFactor = queryParams.sortDir === 'asc' ? 1 : -1;
+
+      const enrichedWatchlists = watchlists.map((wl) => {
+        const enrichedItems = wl.items.map((item) => {
           const quote = feed.quotesByKey[`${item.exchange}:${item.symbol.toUpperCase()}`] ?? null;
           return {
             ...item,
+            notes: item.notes ?? '',
             quote,
           };
-        }),
-      }));
+        });
+
+        const filteredItems = searchLower
+          ? enrichedItems.filter(
+              (item) =>
+                item.symbol.toLowerCase().includes(searchLower) ||
+                item.exchange.toLowerCase().includes(searchLower) ||
+                item.notes.toLowerCase().includes(searchLower) ||
+                (item.quote?.companyName?.toLowerCase().includes(searchLower) ?? false),
+            )
+          : enrichedItems;
+
+        const sortedItems = [...filteredItems].sort((a, b) => {
+          if (queryParams.sortBy === 'symbol') {
+            return a.symbol.localeCompare(b.symbol) * sortFactor;
+          }
+          if (queryParams.sortBy === 'exchange') {
+            const exCmp = a.exchange.localeCompare(b.exchange);
+            return exCmp !== 0 ? exCmp * sortFactor : a.symbol.localeCompare(b.symbol);
+          }
+          if (queryParams.sortBy === 'lastPrice') {
+            const va = a.quote?.lastPrice ?? null;
+            const vb = b.quote?.lastPrice ?? null;
+            if (va === null && vb === null) return a.symbol.localeCompare(b.symbol);
+            if (va === null) return 1;
+            if (vb === null) return -1;
+            return (va - vb) * sortFactor;
+          }
+          if (queryParams.sortBy === 'changePercent') {
+            const va = a.quote?.changePercent ?? null;
+            const vb = b.quote?.changePercent ?? null;
+            if (va === null && vb === null) return a.symbol.localeCompare(b.symbol);
+            if (va === null) return 1;
+            if (vb === null) return -1;
+            return (va - vb) * sortFactor;
+          }
+          return (Date.parse(a.createdAt) - Date.parse(b.createdAt)) * sortFactor;
+        });
+
+        return {
+          ...wl,
+          totalItemCount: wl.items.length,
+          items: sortedItems,
+        };
+      });
 
       res.status(200).json(
         createSuccessResponse({
           watchlists: enrichedWatchlists,
           quotes: feed.quotesByKey,
+          appliedQuery: queryParams,
           feedStatus: {
             configured: feed.feedConfigured,
             feedMode: feed.feedMode,
@@ -90,6 +150,7 @@ export function createWatchlistRouter(
             maxWatchlists: quota.limit,
             remainingWatchlists: quota.remaining,
             maxSymbolsPerWatchlist: entitlements.getPlan(req.auth!.tier).limits.maxSymbolsPerWatchlist,
+            maxComparisonInstruments: entitlements.getPlan(req.auth!.tier).limits.maxComparisonInstruments,
           },
         }),
       );
@@ -154,6 +215,7 @@ export function createWatchlistRouter(
             ...watchlist,
             items: watchlist.items.map((item) => ({
               ...item,
+              notes: item.notes ?? '',
               quote: feed.quotesByKey[`${item.exchange}:${item.symbol.toUpperCase()}`] ?? null,
             })),
           },
@@ -215,6 +277,7 @@ export function createWatchlistRouter(
         const watchlist = await requireOwnedWatchlist(req.params.watchlistId, req.auth!.userId);
         const exchange = parseExchangeCode(req.body?.exchange);
         const parsedSymbol = parseStockSymbol(req.body?.symbol);
+        const notes = validateWatchlistItemNotes(req.body?.notes);
 
         const itemCount = await repository.countWatchlistItems(watchlist.id);
         const quota = entitlements.checkQuota(req.auth!.tier, 'symbolsPerWatchlist', itemCount);
@@ -249,6 +312,7 @@ export function createWatchlistRouter(
         const item = await repository.addWatchlistItem(watchlist.id, {
           exchange,
           symbol: parsedSymbol.symbol,
+          notes,
         });
 
         await repository.createAuditLog({
@@ -271,6 +335,39 @@ export function createWatchlistRouter(
             },
           }),
         );
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.patch(
+    '/watchlists/:watchlistId/items/:itemId',
+    authGuard,
+    async (req: AuthenticatedRequest, res, next) => {
+      try {
+        const watchlist = await requireOwnedWatchlist(req.params.watchlistId, req.auth!.userId);
+        const notes = validateWatchlistItemNotes(req.body?.notes);
+        const updated = await repository.updateWatchlistItemNotes(
+          watchlist.id,
+          req.params.itemId,
+          notes,
+        );
+        if (!updated) {
+          throw new HttpApiError(404, 'WATCHLIST_ITEM_NOT_FOUND', 'Watchlist symbol entry not found.');
+        }
+
+        await repository.createAuditLog({
+          actorUserId: req.auth!.userId,
+          action: 'WATCHLIST_ITEM_NOTES_UPDATED',
+          resourceType: 'WATCHLIST_ITEM',
+          resourceId: updated.id,
+          ipAddress: req.ip || 'unknown',
+          outcome: 'SUCCESS',
+          metadata: { watchlistId: watchlist.id, symbol: updated.symbol },
+        });
+
+        res.status(200).json(createSuccessResponse({ item: updated }));
       } catch (error) {
         next(error);
       }
@@ -303,6 +400,58 @@ export function createWatchlistRouter(
             deleted: true,
             watchlistId: watchlist.id,
             itemId: req.params.itemId,
+          }),
+        );
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/watchlists/:watchlistId/compare',
+    authGuard,
+    async (req: AuthenticatedRequest, res, next) => {
+      try {
+        if (!screenerService) {
+          throw new HttpApiError(503, 'COMPARISON_UNAVAILABLE', 'Stock comparison service is unavailable.');
+        }
+        const watchlist = await requireOwnedWatchlist(req.params.watchlistId, req.auth!.userId);
+        const rawPeriod = req.body?.period ? String(req.body.period).trim().toUpperCase() : '3M';
+        if (rawPeriod !== '1M' && rawPeriod !== '3M' && rawPeriod !== '6M' && rawPeriod !== '1Y') {
+          throw new HttpApiError(400, 'VALIDATION_ERROR', 'period must be one of 1M, 3M, 6M, or 1Y.');
+        }
+        const period = rawPeriod as ComparisonPeriod;
+
+        const maxAllowed = entitlements.getPlan(req.auth!.tier).limits.maxComparisonInstruments;
+        let selectedItems = watchlist.items;
+
+        if (Array.isArray(req.body?.itemIds) && req.body.itemIds.length > 0) {
+          const requestedIds = new Set(req.body.itemIds.map((id: unknown) => String(id)));
+          selectedItems = watchlist.items.filter((item) => requestedIds.has(item.id));
+        } else {
+          selectedItems = watchlist.items.slice(0, maxAllowed);
+        }
+
+        if (selectedItems.length < 2) {
+          throw new HttpApiError(
+            400,
+            'VALIDATION_ERROR',
+            'At least 2 watchlist symbols are required to run a watchlist comparison.',
+          );
+        }
+
+        const comparison = await screenerService.compareStocks(
+          selectedItems.map((item) => ({ exchange: item.exchange, symbol: item.symbol })),
+          period,
+          req.auth!.tier,
+        );
+
+        res.status(200).json(
+          createSuccessResponse({
+            watchlistId: watchlist.id,
+            watchlistName: watchlist.name,
+            comparison,
           }),
         );
       } catch (error) {

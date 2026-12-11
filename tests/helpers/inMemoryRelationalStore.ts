@@ -12,10 +12,27 @@ import {
 } from '../../backend/db/repository.types';
 import type {
   AccountStatus,
+  AiMarketSummaryEntity,
+  AiResearchHistoryEntity,
+  AiResearchType,
+  AiUsageLogEntity,
+  AiUsageStatus,
   AuditLogEntity,
   AuthActionTokenEntity,
+  PortfolioAlertEventEntity,
+  PortfolioAlertRuleEntity,
+  PortfolioAlertType,
+  PortfolioPerformanceSnapshotEntity,
   PortfolioTrackerEntity,
+  PortfolioTransactionEntity,
+  PortfolioTransactionType,
   RefreshSessionEntity,
+  RiskReportHistoryEntity,
+  RiskReportType,
+  SavedScreenerEntity,
+  SavedScreenerFilterRule,
+  ScreenerExchangeScope,
+  ScreenerLogicalOperator,
   SubscriptionStatus,
   SubscriptionTier,
   TrackedHoldingEntity,
@@ -33,9 +50,18 @@ interface RelationalSnapshot {
   actionTokens: Map<string, AuthActionTokenEntity>;
   watchlists: Map<string, WatchlistEntity>;
   watchlistItems: Map<string, WatchlistItemEntity>;
+  savedScreeners: Map<string, SavedScreenerEntity>;
   portfolios: Map<string, PortfolioTrackerEntity>;
   holdings: Map<string, TrackedHoldingEntity>;
+  portfolioTransactions: Map<string, PortfolioTransactionEntity>;
+  portfolioAlertRules: Map<string, PortfolioAlertRuleEntity>;
+  portfolioAlertEvents: Map<string, PortfolioAlertEventEntity>;
+  portfolioPerformanceSnapshots: Map<string, PortfolioPerformanceSnapshotEntity>;
   auditLogs: AuditLogEntity[];
+  aiResearchHistory: Map<string, AiResearchHistoryEntity>;
+  aiUsageLogs: AiUsageLogEntity[];
+  aiMarketSummaries: Map<string, AiMarketSummaryEntity>;
+  riskReportHistory: Map<string, RiskReportHistoryEntity>;
 }
 
 function cloneSnapshot(src: RelationalSnapshot): RelationalSnapshot {
@@ -46,9 +72,67 @@ function cloneSnapshot(src: RelationalSnapshot): RelationalSnapshot {
     actionTokens: new Map([...src.actionTokens.entries()].map(([k, v]) => [k, { ...v }])),
     watchlists: new Map([...src.watchlists.entries()].map(([k, v]) => [k, { ...v }])),
     watchlistItems: new Map([...src.watchlistItems.entries()].map(([k, v]) => [k, { ...v }])),
+    savedScreeners: new Map(
+      [...src.savedScreeners.entries()].map(([k, v]) => [
+        k,
+        { ...v, filters: v.filters.map((f) => ({ ...f })) },
+      ]),
+    ),
     portfolios: new Map([...src.portfolios.entries()].map(([k, v]) => [k, { ...v }])),
-    holdings: new Map([...src.holdings.entries()].map(([k, v]) => [k, { ...v }])),
+    holdings: new Map(
+      [...src.holdings.entries()].map(([k, v]) => [k, { ...v, tags: [...(v.tags ?? [])] }]),
+    ),
+    portfolioTransactions: new Map(
+      [...src.portfolioTransactions.entries()].map(([k, v]) => [
+        k,
+        { ...v, metadata: structuredClone(v.metadata) },
+      ]),
+    ),
+    portfolioAlertRules: new Map(
+      [...src.portfolioAlertRules.entries()].map(([k, v]) => [k, { ...v }]),
+    ),
+    portfolioAlertEvents: new Map(
+      [...src.portfolioAlertEvents.entries()].map(([k, v]) => [k, { ...v }]),
+    ),
+    portfolioPerformanceSnapshots: new Map(
+      [...src.portfolioPerformanceSnapshots.entries()].map(([k, v]) => [
+        k,
+        { ...v, metadata: structuredClone(v.metadata) },
+      ]),
+    ),
     auditLogs: src.auditLogs.map((l) => ({ ...l, metadata: { ...l.metadata } })),
+    aiResearchHistory: new Map(
+      [...src.aiResearchHistory.entries()].map(([k, v]) => [
+        k,
+        {
+          ...v,
+          structuredResult: structuredClone(v.structuredResult),
+          evidenceMetadata: structuredClone(v.evidenceMetadata),
+        },
+      ]),
+    ),
+    aiUsageLogs: src.aiUsageLogs.map((l) => ({ ...l })),
+    aiMarketSummaries: new Map(
+      [...src.aiMarketSummaries.entries()].map(([k, v]) => [
+        k,
+        {
+          ...v,
+          structuredResult: structuredClone(v.structuredResult),
+          evidenceMetadata: structuredClone(v.evidenceMetadata),
+        },
+      ]),
+    ),
+    riskReportHistory: new Map(
+      [...src.riskReportHistory.entries()].map(([k, v]) => [
+        k,
+        {
+          ...v,
+          summaryMetrics: structuredClone(v.summaryMetrics),
+          fullReport: structuredClone(v.fullReport),
+          calculationMetadata: structuredClone(v.calculationMetadata),
+        },
+      ]),
+    ),
   };
 }
 
@@ -61,9 +145,18 @@ export class InMemoryRelationalStore implements PersistenceRepository {
     actionTokens: new Map(),
     watchlists: new Map(),
     watchlistItems: new Map(),
+    savedScreeners: new Map(),
     portfolios: new Map(),
     holdings: new Map(),
+    portfolioTransactions: new Map(),
+    portfolioAlertRules: new Map(),
+    portfolioAlertEvents: new Map(),
+    portfolioPerformanceSnapshots: new Map(),
     auditLogs: [],
+    aiResearchHistory: new Map(),
+    aiUsageLogs: [],
+    aiMarketSummaries: new Map(),
+    riskReportHistory: new Map(),
   };
 
   getAuditLogs(): AuditLogEntity[] {
@@ -465,7 +558,7 @@ export class InMemoryRelationalStore implements PersistenceRepository {
 
   async addWatchlistItem(
     watchlistId: string,
-    item: { exchange: 'NSE' | 'BSE'; symbol: string },
+    item: { exchange: 'NSE' | 'BSE'; symbol: string; notes?: string },
   ): Promise<WatchlistItemEntity> {
     if (!this.state.watchlists.has(watchlistId)) {
       throw new RepositoryError('FOREIGN_KEY_VIOLATION', 'Watchlist does not exist.');
@@ -485,16 +578,100 @@ export class InMemoryRelationalStore implements PersistenceRepository {
       watchlistId,
       exchange: item.exchange,
       symbol: upperSymbol,
+      notes: item.notes ?? '',
       createdAt: new Date().toISOString(),
     };
     this.state.watchlistItems.set(created.id, created);
     return { ...created };
   }
 
+  async updateWatchlistItemNotes(
+    watchlistId: string,
+    itemId: string,
+    notes: string,
+  ): Promise<WatchlistItemEntity | null> {
+    const existing = this.state.watchlistItems.get(itemId);
+    if (!existing || existing.watchlistId !== watchlistId) return null;
+    existing.notes = notes;
+    return { ...existing };
+  }
+
   async removeWatchlistItem(watchlistId: string, itemId: string): Promise<boolean> {
     const existing = this.state.watchlistItems.get(itemId);
     if (!existing || existing.watchlistId !== watchlistId) return false;
     this.state.watchlistItems.delete(itemId);
+    return true;
+  }
+
+  async countUserSavedScreeners(userId: string): Promise<number> {
+    return [...this.state.savedScreeners.values()].filter((s) => s.userId === userId).length;
+  }
+
+  async listUserSavedScreeners(userId: string): Promise<SavedScreenerEntity[]> {
+    return [...this.state.savedScreeners.values()]
+      .filter((s) => s.userId === userId)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map((s) => ({ ...s, filters: s.filters.map((f) => ({ ...f })) }));
+  }
+
+  async getSavedScreenerById(screenerId: string): Promise<SavedScreenerEntity | null> {
+    const found = this.state.savedScreeners.get(screenerId);
+    return found ? { ...found, filters: found.filters.map((f) => ({ ...f })) } : null;
+  }
+
+  async createSavedScreener(input: {
+    userId: string;
+    name: string;
+    description: string;
+    exchangeScope: ScreenerExchangeScope;
+    logic: ScreenerLogicalOperator;
+    filters: SavedScreenerFilterRule[];
+  }): Promise<SavedScreenerEntity> {
+    if (!this.state.users.has(input.userId)) {
+      throw new RepositoryError('FOREIGN_KEY_VIOLATION', 'User does not exist.');
+    }
+    const nowIso = new Date().toISOString();
+    const record: SavedScreenerEntity = {
+      id: crypto.randomUUID(),
+      userId: input.userId,
+      name: input.name,
+      description: input.description,
+      exchangeScope: input.exchangeScope,
+      logic: input.logic,
+      filters: input.filters.map((f) => ({ ...f })),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.state.savedScreeners.set(record.id, record);
+    return { ...record, filters: record.filters.map((f) => ({ ...f })) };
+  }
+
+  async updateSavedScreener(
+    screenerId: string,
+    userId: string,
+    patch: {
+      name?: string;
+      description?: string;
+      exchangeScope?: ScreenerExchangeScope;
+      logic?: ScreenerLogicalOperator;
+      filters?: SavedScreenerFilterRule[];
+    },
+  ): Promise<SavedScreenerEntity | null> {
+    const existing = this.state.savedScreeners.get(screenerId);
+    if (!existing || existing.userId !== userId) return null;
+    if (patch.name !== undefined) existing.name = patch.name;
+    if (patch.description !== undefined) existing.description = patch.description;
+    if (patch.exchangeScope !== undefined) existing.exchangeScope = patch.exchangeScope;
+    if (patch.logic !== undefined) existing.logic = patch.logic;
+    if (patch.filters !== undefined) existing.filters = patch.filters.map((f) => ({ ...f }));
+    existing.updatedAt = new Date().toISOString();
+    return { ...existing, filters: existing.filters.map((f) => ({ ...f })) };
+  }
+
+  async deleteSavedScreener(screenerId: string, userId: string): Promise<boolean> {
+    const existing = this.state.savedScreeners.get(screenerId);
+    if (!existing || existing.userId !== userId) return false;
+    this.state.savedScreeners.delete(screenerId);
     return true;
   }
 
@@ -508,7 +685,11 @@ export class InMemoryRelationalStore implements PersistenceRepository {
       .map((p) => ({ ...p }));
   }
 
-  async createPortfolio(userId: string, name: string): Promise<PortfolioTrackerEntity> {
+  async createPortfolio(
+    userId: string,
+    name: string,
+    description = '',
+  ): Promise<PortfolioTrackerEntity> {
     if (!this.state.users.has(userId)) {
       throw new RepositoryError('FOREIGN_KEY_VIOLATION', 'User does not exist.');
     }
@@ -517,6 +698,7 @@ export class InMemoryRelationalStore implements PersistenceRepository {
       id: crypto.randomUUID(),
       userId,
       name,
+      description,
       currency: 'INR',
       trackingMode: 'MANUAL_HOLDINGS_ONLY',
       createdAt: nowIso,
@@ -535,10 +717,12 @@ export class InMemoryRelationalStore implements PersistenceRepository {
     portfolioId: string,
     userId: string,
     name: string,
+    description?: string,
   ): Promise<PortfolioTrackerEntity | null> {
     const p = this.state.portfolios.get(portfolioId);
     if (!p || p.userId !== userId) return null;
     p.name = name;
+    if (description !== undefined) p.description = description;
     p.updatedAt = new Date().toISOString();
     return { ...p };
   }
@@ -550,6 +734,18 @@ export class InMemoryRelationalStore implements PersistenceRepository {
     for (const [id, h] of this.state.holdings.entries()) {
       if (h.portfolioId === portfolioId) this.state.holdings.delete(id);
     }
+    for (const [id, tx] of this.state.portfolioTransactions.entries()) {
+      if (tx.portfolioId === portfolioId) this.state.portfolioTransactions.delete(id);
+    }
+    for (const [id, r] of this.state.portfolioAlertRules.entries()) {
+      if (r.portfolioId === portfolioId) this.state.portfolioAlertRules.delete(id);
+    }
+    for (const [id, ev] of this.state.portfolioAlertEvents.entries()) {
+      if (ev.portfolioId === portfolioId) this.state.portfolioAlertEvents.delete(id);
+    }
+    for (const [id, snap] of this.state.portfolioPerformanceSnapshots.entries()) {
+      if (snap.portfolioId === portfolioId) this.state.portfolioPerformanceSnapshots.delete(id);
+    }
     return true;
   }
 
@@ -560,12 +756,12 @@ export class InMemoryRelationalStore implements PersistenceRepository {
   async listPortfolioHoldings(portfolioId: string): Promise<TrackedHoldingEntity[]> {
     return [...this.state.holdings.values()]
       .filter((h) => h.portfolioId === portfolioId)
-      .map((h) => ({ ...h }));
+      .map((h) => ({ ...h, tags: [...(h.tags ?? [])] }));
   }
 
   async getHoldingById(holdingId: string): Promise<TrackedHoldingEntity | null> {
     const h = this.state.holdings.get(holdingId);
-    return h ? { ...h } : null;
+    return h ? { ...h, tags: [...(h.tags ?? [])] } : null;
   }
 
   async addTrackedHolding(input: {
@@ -577,6 +773,7 @@ export class InMemoryRelationalStore implements PersistenceRepository {
     purchaseDate: string;
     sector: string;
     notes: string;
+    tags?: string[];
   }): Promise<TrackedHoldingEntity> {
     if (!this.state.portfolios.has(input.portfolioId)) {
       throw new RepositoryError('FOREIGN_KEY_VIOLATION', 'Portfolio does not exist.');
@@ -596,11 +793,12 @@ export class InMemoryRelationalStore implements PersistenceRepository {
       purchaseDate: input.purchaseDate,
       sector: input.sector,
       notes: input.notes,
+      tags: [...(input.tags ?? [])],
       createdAt: nowIso,
       updatedAt: nowIso,
     };
     this.state.holdings.set(holding.id, holding);
-    return { ...holding };
+    return { ...holding, tags: [...(holding.tags ?? [])] };
   }
 
   async updateTrackedHolding(
@@ -612,6 +810,7 @@ export class InMemoryRelationalStore implements PersistenceRepository {
       purchaseDate?: string;
       sector?: string;
       notes?: string;
+      tags?: string[];
     },
   ): Promise<TrackedHoldingEntity | null> {
     const h = this.state.holdings.get(holdingId);
@@ -623,8 +822,9 @@ export class InMemoryRelationalStore implements PersistenceRepository {
     if (patch.purchaseDate !== undefined) h.purchaseDate = patch.purchaseDate;
     if (patch.sector !== undefined) h.sector = patch.sector;
     if (patch.notes !== undefined) h.notes = patch.notes;
+    if (patch.tags !== undefined) h.tags = [...patch.tags];
     h.updatedAt = new Date().toISOString();
-    return { ...h };
+    return { ...h, tags: [...(h.tags ?? [])] };
   }
 
   async deleteTrackedHolding(holdingId: string, portfolioId: string): Promise<boolean> {
@@ -632,6 +832,357 @@ export class InMemoryRelationalStore implements PersistenceRepository {
     if (!h || h.portfolioId !== portfolioId) return false;
     this.state.holdings.delete(holdingId);
     return true;
+  }
+
+  async countPortfolioTransactions(portfolioId: string): Promise<number> {
+    return [...this.state.portfolioTransactions.values()].filter(
+      (t) => t.portfolioId === portfolioId,
+    ).length;
+  }
+
+  async listPortfolioTransactions(
+    portfolioId: string,
+    options?: {
+      limit?: number;
+      offset?: number;
+      symbol?: string;
+      entryType?: PortfolioTransactionType;
+    },
+  ): Promise<PortfolioTransactionEntity[]> {
+    const upperSymbol = options?.symbol?.toUpperCase();
+    const filtered = [...this.state.portfolioTransactions.values()]
+      .filter((t) => {
+        if (t.portfolioId !== portfolioId) return false;
+        if (upperSymbol && t.symbol !== upperSymbol) return false;
+        if (options?.entryType && t.entryType !== options.entryType) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const d = a.entryDate.localeCompare(b.entryDate);
+        return d !== 0 ? d : a.createdAt.localeCompare(b.createdAt);
+      });
+    const offset = Math.max(0, Math.floor(options?.offset ?? 0));
+    const limit = Math.max(1, Math.min(500, Math.floor(options?.limit ?? 200)));
+    return filtered.slice(offset, offset + limit).map((t) => structuredClone(t));
+  }
+
+  async getPortfolioTransactionById(
+    transactionId: string,
+  ): Promise<PortfolioTransactionEntity | null> {
+    const found = this.state.portfolioTransactions.get(transactionId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async createPortfolioTransaction(input: {
+    portfolioId: string;
+    userId: string;
+    entryType: PortfolioTransactionType;
+    entryDate: string;
+    exchange: 'NSE' | 'BSE';
+    symbol: string;
+    quantity: number;
+    recordedPriceInr: string;
+    chargesInr: string;
+    cashAmountInr: string | null;
+    splitRatio: number | null;
+    notes: string;
+    referenceKey: string | null;
+    metadata: Record<string, unknown>;
+  }): Promise<PortfolioTransactionEntity> {
+    if (!this.state.portfolios.has(input.portfolioId)) {
+      throw new RepositoryError('FOREIGN_KEY_VIOLATION', 'Portfolio does not exist.');
+    }
+    if (input.referenceKey) {
+      for (const existing of this.state.portfolioTransactions.values()) {
+        if (
+          existing.portfolioId === input.portfolioId &&
+          existing.referenceKey === input.referenceKey
+        ) {
+          throw new RepositoryError(
+            'CONFLICT',
+            'A transaction with the same referenceKey already exists in this portfolio.',
+          );
+        }
+      }
+    }
+    if (input.quantity < 0 || Number(input.recordedPriceInr) < 0 || Number(input.chargesInr) < 0) {
+      throw new RepositoryError(
+        'CONSTRAINT_VIOLATION',
+        'Transaction quantity, price, and charges must be non-negative.',
+      );
+    }
+    const nowIso = new Date().toISOString();
+    const record: PortfolioTransactionEntity = {
+      id: crypto.randomUUID(),
+      portfolioId: input.portfolioId,
+      userId: input.userId,
+      entryType: input.entryType,
+      entryDate: input.entryDate,
+      exchange: input.exchange,
+      symbol: input.symbol.toUpperCase(),
+      quantity: input.quantity,
+      recordedPriceInr: Number(input.recordedPriceInr).toFixed(2),
+      chargesInr: Number(input.chargesInr).toFixed(2),
+      cashAmountInr: input.cashAmountInr !== null ? Number(input.cashAmountInr).toFixed(2) : null,
+      splitRatio: input.splitRatio,
+      notes: input.notes,
+      referenceKey: input.referenceKey,
+      metadata: structuredClone(input.metadata),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.state.portfolioTransactions.set(record.id, record);
+    return structuredClone(record);
+  }
+
+  async updatePortfolioTransaction(
+    transactionId: string,
+    portfolioId: string,
+    patch: {
+      entryType?: PortfolioTransactionType;
+      entryDate?: string;
+      quantity?: number;
+      recordedPriceInr?: string;
+      chargesInr?: string;
+      cashAmountInr?: string | null;
+      splitRatio?: number | null;
+      notes?: string;
+      metadata?: Record<string, unknown>;
+    },
+  ): Promise<PortfolioTransactionEntity | null> {
+    const existing = this.state.portfolioTransactions.get(transactionId);
+    if (!existing || existing.portfolioId !== portfolioId) return null;
+    if (patch.entryType !== undefined) existing.entryType = patch.entryType;
+    if (patch.entryDate !== undefined) existing.entryDate = patch.entryDate;
+    if (patch.quantity !== undefined) existing.quantity = patch.quantity;
+    if (patch.recordedPriceInr !== undefined) {
+      existing.recordedPriceInr = Number(patch.recordedPriceInr).toFixed(2);
+    }
+    if (patch.chargesInr !== undefined) {
+      existing.chargesInr = Number(patch.chargesInr).toFixed(2);
+    }
+    if (patch.cashAmountInr !== undefined) {
+      existing.cashAmountInr =
+        patch.cashAmountInr !== null ? Number(patch.cashAmountInr).toFixed(2) : null;
+    }
+    if (patch.splitRatio !== undefined) existing.splitRatio = patch.splitRatio;
+    if (patch.notes !== undefined) existing.notes = patch.notes;
+    if (patch.metadata !== undefined) existing.metadata = structuredClone(patch.metadata);
+    existing.updatedAt = new Date().toISOString();
+    return structuredClone(existing);
+  }
+
+  async deletePortfolioTransaction(transactionId: string, portfolioId: string): Promise<boolean> {
+    const existing = this.state.portfolioTransactions.get(transactionId);
+    if (!existing || existing.portfolioId !== portfolioId) return false;
+    this.state.portfolioTransactions.delete(transactionId);
+    return true;
+  }
+
+  async countPortfolioAlertRules(portfolioId: string): Promise<number> {
+    return [...this.state.portfolioAlertRules.values()].filter(
+      (r) => r.portfolioId === portfolioId,
+    ).length;
+  }
+
+  async listPortfolioAlertRules(portfolioId: string): Promise<PortfolioAlertRuleEntity[]> {
+    return [...this.state.portfolioAlertRules.values()]
+      .filter((r) => r.portfolioId === portfolioId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((r) => ({ ...r }));
+  }
+
+  async getPortfolioAlertRuleById(ruleId: string): Promise<PortfolioAlertRuleEntity | null> {
+    const found = this.state.portfolioAlertRules.get(ruleId);
+    return found ? { ...found } : null;
+  }
+
+  async createPortfolioAlertRule(input: {
+    portfolioId: string;
+    userId: string;
+    alertType: PortfolioAlertType;
+    exchange: 'NSE' | 'BSE' | null;
+    symbol: string | null;
+    thresholdValue: number;
+    cooldownMinutes: number;
+    isActive: boolean;
+    notes: string;
+  }): Promise<PortfolioAlertRuleEntity> {
+    if (!this.state.portfolios.has(input.portfolioId)) {
+      throw new RepositoryError('FOREIGN_KEY_VIOLATION', 'Portfolio does not exist.');
+    }
+    const nowIso = new Date().toISOString();
+    const rule: PortfolioAlertRuleEntity = {
+      id: crypto.randomUUID(),
+      portfolioId: input.portfolioId,
+      userId: input.userId,
+      alertType: input.alertType,
+      exchange: input.exchange,
+      symbol: input.symbol ? input.symbol.toUpperCase() : null,
+      thresholdValue: input.thresholdValue,
+      cooldownMinutes: Math.max(1, Math.floor(input.cooldownMinutes)),
+      isActive: input.isActive,
+      notes: input.notes,
+      lastTriggeredAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.state.portfolioAlertRules.set(rule.id, rule);
+    return { ...rule };
+  }
+
+  async updatePortfolioAlertRule(
+    ruleId: string,
+    portfolioId: string,
+    patch: {
+      thresholdValue?: number;
+      cooldownMinutes?: number;
+      isActive?: boolean;
+      notes?: string;
+      lastTriggeredAt?: string | null;
+    },
+  ): Promise<PortfolioAlertRuleEntity | null> {
+    const existing = this.state.portfolioAlertRules.get(ruleId);
+    if (!existing || existing.portfolioId !== portfolioId) return null;
+    if (patch.thresholdValue !== undefined) existing.thresholdValue = patch.thresholdValue;
+    if (patch.cooldownMinutes !== undefined) {
+      existing.cooldownMinutes = Math.max(1, Math.floor(patch.cooldownMinutes));
+    }
+    if (patch.isActive !== undefined) existing.isActive = patch.isActive;
+    if (patch.notes !== undefined) existing.notes = patch.notes;
+    if (patch.lastTriggeredAt !== undefined) existing.lastTriggeredAt = patch.lastTriggeredAt;
+    existing.updatedAt = new Date().toISOString();
+    return { ...existing };
+  }
+
+  async deletePortfolioAlertRule(ruleId: string, portfolioId: string): Promise<boolean> {
+    const existing = this.state.portfolioAlertRules.get(ruleId);
+    if (!existing || existing.portfolioId !== portfolioId) return false;
+    this.state.portfolioAlertRules.delete(ruleId);
+    for (const [id, ev] of this.state.portfolioAlertEvents.entries()) {
+      if (ev.ruleId === ruleId) this.state.portfolioAlertEvents.delete(id);
+    }
+    return true;
+  }
+
+  async listPortfolioAlertEvents(
+    portfolioId: string,
+    limit: number,
+  ): Promise<PortfolioAlertEventEntity[]> {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    return [...this.state.portfolioAlertEvents.values()]
+      .filter((e) => e.portfolioId === portfolioId)
+      .sort((a, b) => Date.parse(b.triggeredAt) - Date.parse(a.triggeredAt))
+      .slice(0, safeLimit)
+      .map((e) => ({ ...e }));
+  }
+
+  async createPortfolioAlertEventIfNew(input: {
+    ruleId: string;
+    portfolioId: string;
+    userId: string;
+    alertType: PortfolioAlertType;
+    dedupeKey: string;
+    severity: 'INFO' | 'WARNING';
+    title: string;
+    message: string;
+    observedValue: number | null;
+    thresholdValue: number;
+    dataFreshness: string;
+  }): Promise<{ created: boolean; event: PortfolioAlertEventEntity }> {
+    for (const existing of this.state.portfolioAlertEvents.values()) {
+      if (existing.ruleId === input.ruleId && existing.dedupeKey === input.dedupeKey) {
+        return { created: false, event: { ...existing } };
+      }
+    }
+    const event: PortfolioAlertEventEntity = {
+      id: crypto.randomUUID(),
+      ruleId: input.ruleId,
+      portfolioId: input.portfolioId,
+      userId: input.userId,
+      alertType: input.alertType,
+      dedupeKey: input.dedupeKey,
+      severity: input.severity,
+      title: input.title,
+      message: input.message,
+      observedValue: input.observedValue,
+      thresholdValue: input.thresholdValue,
+      dataFreshness: input.dataFreshness,
+      acknowledgedAt: null,
+      triggeredAt: new Date().toISOString(),
+    };
+    this.state.portfolioAlertEvents.set(event.id, event);
+    return { created: true, event: { ...event } };
+  }
+
+  async upsertPortfolioPerformanceSnapshot(input: {
+    portfolioId: string;
+    userId: string;
+    snapshotDate: string;
+    investedCapitalInr: string;
+    estimatedMarketValueInr: string | null;
+    unrealizedPnlInr: string | null;
+    realizedPnlInr: string;
+    dividendIncomeInr: string;
+    valuationComplete: boolean;
+    dataFreshness: string;
+    metadata: Record<string, unknown>;
+  }): Promise<PortfolioPerformanceSnapshotEntity> {
+    let existing: PortfolioPerformanceSnapshotEntity | undefined;
+    for (const snap of this.state.portfolioPerformanceSnapshots.values()) {
+      if (snap.portfolioId === input.portfolioId && snap.snapshotDate === input.snapshotDate) {
+        existing = snap;
+        break;
+      }
+    }
+    if (existing) {
+      existing.investedCapitalInr = Number(input.investedCapitalInr).toFixed(2);
+      existing.estimatedMarketValueInr =
+        input.estimatedMarketValueInr !== null
+          ? Number(input.estimatedMarketValueInr).toFixed(2)
+          : null;
+      existing.unrealizedPnlInr =
+        input.unrealizedPnlInr !== null ? Number(input.unrealizedPnlInr).toFixed(2) : null;
+      existing.realizedPnlInr = Number(input.realizedPnlInr).toFixed(2);
+      existing.dividendIncomeInr = Number(input.dividendIncomeInr).toFixed(2);
+      existing.valuationComplete = input.valuationComplete;
+      existing.dataFreshness = input.dataFreshness;
+      existing.metadata = structuredClone(input.metadata);
+      return structuredClone(existing);
+    }
+    const created: PortfolioPerformanceSnapshotEntity = {
+      id: crypto.randomUUID(),
+      portfolioId: input.portfolioId,
+      userId: input.userId,
+      snapshotDate: input.snapshotDate,
+      investedCapitalInr: Number(input.investedCapitalInr).toFixed(2),
+      estimatedMarketValueInr:
+        input.estimatedMarketValueInr !== null
+          ? Number(input.estimatedMarketValueInr).toFixed(2)
+          : null,
+      unrealizedPnlInr:
+        input.unrealizedPnlInr !== null ? Number(input.unrealizedPnlInr).toFixed(2) : null,
+      realizedPnlInr: Number(input.realizedPnlInr).toFixed(2),
+      dividendIncomeInr: Number(input.dividendIncomeInr).toFixed(2),
+      valuationComplete: input.valuationComplete,
+      dataFreshness: input.dataFreshness,
+      metadata: structuredClone(input.metadata),
+      createdAt: new Date().toISOString(),
+    };
+    this.state.portfolioPerformanceSnapshots.set(created.id, created);
+    return structuredClone(created);
+  }
+
+  async listPortfolioPerformanceSnapshots(
+    portfolioId: string,
+    limit: number,
+  ): Promise<PortfolioPerformanceSnapshotEntity[]> {
+    const safeLimit = Math.max(1, Math.min(365, Math.floor(limit)));
+    return [...this.state.portfolioPerformanceSnapshots.values()]
+      .filter((s) => s.portfolioId === portfolioId)
+      .sort((a, b) => b.snapshotDate.localeCompare(a.snapshotDate))
+      .slice(0, safeLimit)
+      .map((s) => structuredClone(s));
   }
 
   async createAuditLog(event: {
@@ -656,5 +1207,207 @@ export class InMemoryRelationalStore implements PersistenceRepository {
     };
     this.state.auditLogs.push(log);
     return { ...log };
+  }
+
+  async createAiResearchHistory(input: {
+    userId: string;
+    instrumentId: string;
+    exchange: 'NSE' | 'BSE';
+    symbol: string;
+    researchType: AiResearchType;
+    structuredResult: Record<string, unknown>;
+    providerId: string;
+    modelId: string;
+    evidenceMetadata: Record<string, unknown>;
+  }): Promise<AiResearchHistoryEntity> {
+    if (!this.state.users.has(input.userId)) {
+      throw new RepositoryError('FOREIGN_KEY_VIOLATION', 'User does not exist.');
+    }
+    const entity: AiResearchHistoryEntity = {
+      id: crypto.randomUUID(),
+      userId: input.userId,
+      instrumentId: input.instrumentId,
+      exchange: input.exchange,
+      symbol: input.symbol,
+      researchType: input.researchType,
+      structuredResult: structuredClone(input.structuredResult),
+      providerId: input.providerId,
+      modelId: input.modelId,
+      evidenceMetadata: structuredClone(input.evidenceMetadata),
+      createdAt: new Date().toISOString(),
+    };
+    this.state.aiResearchHistory.set(entity.id, entity);
+    return structuredClone(entity);
+  }
+
+  async listUserAiResearchHistory(
+    userId: string,
+    limit: number,
+  ): Promise<AiResearchHistoryEntity[]> {
+    return [...this.state.aiResearchHistory.values()]
+      .filter((r) => r.userId === userId)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, Math.max(1, Math.min(200, Math.floor(limit))))
+      .map((r) => structuredClone(r));
+  }
+
+  async getAiResearchHistoryById(id: string): Promise<AiResearchHistoryEntity | null> {
+    const found = this.state.aiResearchHistory.get(id);
+    return found ? structuredClone(found) : null;
+  }
+
+  async deleteAiResearchHistory(id: string, userId: string): Promise<boolean> {
+    const found = this.state.aiResearchHistory.get(id);
+    if (!found || found.userId !== userId) return false;
+    this.state.aiResearchHistory.delete(id);
+    return true;
+  }
+
+  async createAiUsageLog(input: {
+    userId: string | null;
+    subscriptionTier: SubscriptionTier;
+    requestType: AiResearchType;
+    providerId: string;
+    modelId: string;
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    executionTimeMs: number;
+    status: AiUsageStatus;
+  }): Promise<AiUsageLogEntity> {
+    const log: AiUsageLogEntity = {
+      id: crypto.randomUUID(),
+      userId: input.userId,
+      subscriptionTier: input.subscriptionTier,
+      requestType: input.requestType,
+      providerId: input.providerId,
+      modelId: input.modelId,
+      promptTokens: Math.max(0, Math.round(input.promptTokens)),
+      completionTokens: Math.max(0, Math.round(input.completionTokens)),
+      totalTokens: Math.max(0, Math.round(input.totalTokens)),
+      executionTimeMs: Math.max(0, Math.round(input.executionTimeMs)),
+      status: input.status,
+      createdAt: new Date().toISOString(),
+    };
+    this.state.aiUsageLogs.push(log);
+    return { ...log };
+  }
+
+  async countUserDailyAiRequests(userId: string, sinceIso: string): Promise<number> {
+    const sinceMs = Date.parse(sinceIso);
+    return this.state.aiUsageLogs.filter(
+      (l) => l.userId === userId && l.status === 'SUCCESS' && Date.parse(l.createdAt) >= sinceMs,
+    ).length;
+  }
+
+  async getUserAiUsageSummary(
+    userId: string,
+    sinceIso: string,
+  ): Promise<{
+    dailyCount: number;
+    totalRequests: number;
+    totalTokensToday: number;
+    recentLogs: AiUsageLogEntity[];
+  }> {
+    const sinceMs = Date.parse(sinceIso);
+    const userLogs = this.state.aiUsageLogs.filter((l) => l.userId === userId);
+    const todayLogs = userLogs.filter((l) => Date.parse(l.createdAt) >= sinceMs);
+    const recentLogs = [...userLogs]
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, 20)
+      .map((l) => ({ ...l }));
+
+    return {
+      dailyCount: todayLogs.filter((l) => l.status === 'SUCCESS').length,
+      totalRequests: userLogs.length,
+      totalTokensToday: todayLogs.reduce((acc, l) => acc + l.totalTokens, 0),
+      recentLogs,
+    };
+  }
+
+  async getCachedAiMarketSummary(cacheKey: string): Promise<AiMarketSummaryEntity | null> {
+    const found = this.state.aiMarketSummaries.get(cacheKey);
+    return found ? structuredClone(found) : null;
+  }
+
+  async upsertCachedAiMarketSummary(input: {
+    cacheKey: string;
+    summaryType: 'DAILY_MARKET_SUMMARY' | 'MARKET_TREND_ANALYSIS';
+    exchangeScope: ScreenerExchangeScope;
+    dataFingerprint: string;
+    structuredResult: Record<string, unknown>;
+    evidenceMetadata: Record<string, unknown>;
+    providerId: string;
+    modelId: string;
+    expiresAt: string;
+  }): Promise<AiMarketSummaryEntity> {
+    const existing = this.state.aiMarketSummaries.get(input.cacheKey);
+    const entity: AiMarketSummaryEntity = {
+      id: existing?.id ?? crypto.randomUUID(),
+      cacheKey: input.cacheKey,
+      summaryType: input.summaryType,
+      exchangeScope: input.exchangeScope,
+      dataFingerprint: input.dataFingerprint,
+      structuredResult: structuredClone(input.structuredResult),
+      evidenceMetadata: structuredClone(input.evidenceMetadata),
+      providerId: input.providerId,
+      modelId: input.modelId,
+      expiresAt: input.expiresAt,
+      createdAt: new Date().toISOString(),
+    };
+    this.state.aiMarketSummaries.set(input.cacheKey, entity);
+    return structuredClone(entity);
+  }
+
+  async createRiskReportHistory(input: {
+    userId: string;
+    reportType: RiskReportType;
+    title: string;
+    subjectKey: string;
+    portfolioId: string | null;
+    summaryMetrics: Record<string, unknown>;
+    fullReport: Record<string, unknown>;
+    calculationMetadata: Record<string, unknown>;
+  }): Promise<RiskReportHistoryEntity> {
+    if (!this.state.users.has(input.userId)) {
+      throw new RepositoryError('FOREIGN_KEY_VIOLATION', 'User does not exist.');
+    }
+    const entity: RiskReportHistoryEntity = {
+      id: crypto.randomUUID(),
+      userId: input.userId,
+      reportType: input.reportType,
+      title: input.title,
+      subjectKey: input.subjectKey,
+      portfolioId: input.portfolioId,
+      summaryMetrics: structuredClone(input.summaryMetrics),
+      fullReport: structuredClone(input.fullReport),
+      calculationMetadata: structuredClone(input.calculationMetadata),
+      createdAt: new Date().toISOString(),
+    };
+    this.state.riskReportHistory.set(entity.id, entity);
+    return structuredClone(entity);
+  }
+
+  async listUserRiskReportHistory(
+    userId: string,
+    limit: number,
+  ): Promise<RiskReportHistoryEntity[]> {
+    return [...this.state.riskReportHistory.values()]
+      .filter((r) => r.userId === userId)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, Math.max(1, Math.min(200, Math.floor(limit))))
+      .map((r) => structuredClone(r));
+  }
+
+  async getRiskReportHistoryById(id: string): Promise<RiskReportHistoryEntity | null> {
+    const found = this.state.riskReportHistory.get(id);
+    return found ? structuredClone(found) : null;
+  }
+
+  async deleteRiskReportHistory(id: string, userId: string): Promise<boolean> {
+    const found = this.state.riskReportHistory.get(id);
+    if (!found || found.userId !== userId) return false;
+    this.state.riskReportHistory.delete(id);
+    return true;
   }
 }

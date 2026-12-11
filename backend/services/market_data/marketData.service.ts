@@ -533,6 +533,12 @@ export class MarketDataService {
     try {
       const provider = this.resolveActiveRuntimeProviderOrThrow();
       const caps = provider.getCapabilities();
+      if (caps.supportedIntervals && !caps.supportedIntervals.includes(interval)) {
+        throw new MarketProviderError(
+          'CAPABILITY_NOT_SUPPORTED',
+          `Active provider "${caps.displayName}" does not support the "${interval}" timeframe.`,
+        );
+      }
       const cleanSymbol = symbol.trim().toUpperCase();
       const cacheKey = buildMarketCacheKey({
         providerId: caps.providerId,

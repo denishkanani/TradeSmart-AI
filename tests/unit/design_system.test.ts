@@ -12,10 +12,10 @@ test('DESIGN_TOKENS define core FinTech palette, typography, and breakpoints', (
   assert.deepEqual([...SUPPORTED_BREAKPOINTS], [360, 390, 768, 1024, 1440, 1920]);
 });
 
-test('NAVIGATION_ITEMS include all 14 required TradeSmart AI routes with unique IDs', () => {
-  assert.equal(NAVIGATION_ITEMS.length, 14);
+test('NAVIGATION_ITEMS include all 15 required TradeSmart AI routes with unique IDs', () => {
+  assert.equal(NAVIGATION_ITEMS.length, 15);
   const uniqueIds = new Set(NAVIGATION_ITEMS.map((item) => item.id));
-  assert.equal(uniqueIds.size, 14);
+  assert.equal(uniqueIds.size, 15);
 
   const requiredLabels = [
     'Overview',
@@ -23,6 +23,7 @@ test('NAVIGATION_ITEMS include all 14 required TradeSmart AI routes with unique 
     'Stock Charts',
     'Stock Insights & Signals',
     'AI Market Intelligence',
+    'Risk Analysis',
     'Stock Screener',
     'Watchlist',
     'Portfolio Tracker',

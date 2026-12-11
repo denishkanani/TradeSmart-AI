@@ -51,7 +51,9 @@ const TWELVEDATA_INTERVAL_MAP: Record<ChartInterval, string> = {
   '1m': '1min',
   '5m': '5min',
   '15m': '15min',
+  '30m': '30min',
   '1h': '1h',
+  '4h': '4h',
   '1D': '1day',
   '1W': '1week',
   '1M': '1month',
@@ -266,6 +268,7 @@ export class TwelveDataMarketDataProvider implements MarketDataProvider {
       displayName: 'Twelve Data (Delayed / EOD NSE & BSE)',
       supportedExchanges: ['NSE', 'BSE'],
       supportedModes: ['DELAYED', 'HISTORICAL'],
+      supportedIntervals: ['1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M'],
       requiresPaidLicenseForLive: true,
       commercialRedistributionAllowed: false,
       isConfigured: configured,
@@ -559,7 +562,7 @@ export class TwelveDataMarketDataProvider implements MarketDataProvider {
         high: bar.high,
         low: bar.low,
         close: bar.close,
-        volume: bar.volume ?? 0,
+        volume: bar.volume ?? null,
       }));
 
       const normalized = normalizeAndValidateCandles(rawBars, interval);

@@ -6,7 +6,7 @@ import { HttpApiError } from '../middleware/errorHandler';
 import { sanitizeSymbolInput } from './common.schema';
 
 export type Exchange = 'NSE' | 'BSE';
-export type ChartInterval = '1m' | '5m' | '15m' | '1h' | '1D' | '1W' | '1M';
+export type ChartInterval = '1m' | '5m' | '15m' | '30m' | '1h' | '4h' | '1D' | '1W' | '1M';
 
 export interface QuoteQuerySchema {
   exchange: Exchange;
@@ -32,7 +32,7 @@ export interface HistoricalCandleQuerySchema extends QuoteQuerySchema {
 }
 
 const VALID_EXCHANGES = new Set<Exchange>(['NSE', 'BSE']);
-const VALID_INTERVALS = new Set<ChartInterval>(['1m', '5m', '15m', '1h', '1D', '1W', '1M']);
+const VALID_INTERVALS = new Set<ChartInterval>(['1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M']);
 
 export function validateQuoteQuery(input: { exchange?: unknown; symbol?: unknown }): QuoteQuerySchema {
   const exchangeRaw = typeof input.exchange === 'string' ? input.exchange.trim().toUpperCase() : '';

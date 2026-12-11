@@ -30,7 +30,51 @@ Every research insight produced by the planned Stock Suggestion Engine (`StockSu
 
 ---
 
-## 4. Essential Platform Policies (Published in UI)
+## 4. Stock Screener, Prebuilt Screens & Comparison Disclosures (Phase 7)
+
+- **Descriptive Filtering Only**: Prebuilt screens (including *Top Gainers*, *Top Losers*, *High Volume*, *Near 52-Week High/Low*, *RSI Oversold/Overbought*, *Moving Average Crossovers*, *High Dividend Yield*, and *Low Debt-to-Equity*) and custom user screens apply purely mathematical or market-field criteria to verified data. Appearance in any screen result is **never** a buy, sell, or hold recommendation.
+- **No Return or Risk Guarantees**: Historical normalized `% Return` curves, annualized volatility, and maximum drawdown displayed in Stock Comparison are backward-looking calculations over available verified trading dates and do **not** predict future performance, liquidity, or downside limits.
+- **Incomplete or Disconnected Data**: Technical signals require sufficient verified historical candles, and fundamental ratios require a connected verified fundamental provider. Missing metrics are always shown as `"Unavailable"` and never treated as zero or inferred.
+- **Non-Custodial Reminder**: TradeSmart AI provides discovery and research tools only and never accepts funds or executes trades.
+
+---
+
+## 5. AI Market Intelligence & Stock Research Limitations (Phase 8)
+
+- **Educational & Informational Output Only**: AI-generated daily market summaries, multi-horizon trend commentaries, news digests, and 16-section stock research reports (`#/ai-intelligence`) are generated solely for educational research and market-data synthesis. They are **never** personalized investment advice, SEBI-registered research reports, or recommendations to buy, sell, or hold any security.
+- **No Guaranteed Outcomes or Automated Decisions**: Backend guardrails (`ai.guardrails.ts` and `ai.evidence-validator.ts`) automatically block outputs containing return guarantees, risk-free profit claims, insider-information claims, or direct Buy/Sell trade directives.
+- **AI Synthesis Limitations**: Even with strict evidence validation, automated language models may omit relevant qualitative context, corporate actions, regulatory filings, or macroeconomic risks outside the verified data snapshot. Delayed market feeds, incomplete historical bars, or disconnected fundamental/news feeds further restrict report completeness and are explicitly enumerated in Section 12 (*Missing or Unavailable Information*) of every report.
+- **Mandatory Verification**: Users must independently verify all prices, technical levels, financial statements, and exchange announcements from official NSE, BSE, and company filings before making any financial decision through their own registered broker.
+
+---
+
+## 6. Risk Analysis Engine Methodology & Limitations (Phase 9)
+
+- **Backward-Looking Quantitative Metrics**: Stock and portfolio risk analytics (`#/risk-analysis`, `/api/v1/risk/*`) compute deterministic historical metrics exclusively from verified NSE/BSE daily OHLCV bars and current quotes:
+  - **Annualized Historical Volatility** (`sample std dev of daily percentage returns × √252`) and **Downside Volatility** (`negative-return dispersion × √252`) measure past price dispersion only; low historical volatility does **not** guarantee capital safety or prevent sudden gap risk.
+  - **Maximum Drawdown** measures the worst historical peak-to-trough decline over the analyzed lookback window and does **not** cap future losses.
+  - **Concentration & HHI** (`Herfindahl-Hirschman Index`) measure weight concentration across manually tracked holdings, sectors, and exchanges only; holdings with missing market prices are explicitly disclosed as unpriced exposure and never valued at zero.
+  - **Historical Portfolio Risk Assumption**: Portfolio historical volatility and drawdown apply a **constant-quantity buy-and-hold approximation** using currently tracked share quantities over overlapping verified trading dates. Cash inflows/outflows, historical rebalancing, dividends, splits/bonuses not reflected in upstream OHLCV, brokerage fees, STT, and taxes are excluded.
+  - **Correlation Limitations**: Pairwise Pearson correlations require at least `RISK_CORRELATION_MIN_SAMPLES` (default `20`) overlapping IST trading dates; pairs with insufficient overlap return `null` (`INSUFFICIENT_DATA`). Historical correlations can spike toward `+1.0` during market stress events, reducing expected diversification benefits.
+  - **Liquidity & Order-Book Disclosure**: Liquidity indicators rely only on verified daily traded volume and turnover where supplied. Bid/ask spreads, market depth, and order-book impact cost are **not** available and are explicitly marked unavailable (`false`).
+- **Hypothetical Scenario Stress Testing**: Every scenario run is strictly labeled **`HYPOTHETICAL SCENARIO — NOT A FORECAST.`** Shock magnitudes are user-selected or preset hypothetical assumptions bounded between `RISK_SCENARIO_MIN_PCT` and `RISK_SCENARIO_MAX_PCT`. Stress-test outputs are mathematical what-if illustrations only and never forecasts of market crashes, rallies, or portfolio returns.
+- **Optional AI Risk Explanation**: When requested and configured, AI commentary strictly explains the pre-calculated deterministic metrics using Phase 8's evidence validator and cannot alter numbers, add unverified claims, or recommend buying, selling, or rebalancing securities.
+
+---
+
+## 7. Manual Portfolio Tracking, Ledger & Performance Disclosures (Phase 10)
+
+- **Strictly Non-Custodial Manual Records**: All tracked portfolios, holdings, and historical transaction ledger entries (`MANUAL_BUY_RECORD`, `MANUAL_SELL_RECORD`, `DIVIDEND_RECORD`, `BONUS_RECORD`, `SPLIT_ADJUSTMENT`, `OTHER_ADJUSTMENT`) are manually entered, non-executable records stored for personal tracking and analysis only. TradeSmart AI never holds funds, accesses brokerage accounts for trade execution, or places/rebalances orders.
+- **Estimated Valuation & Accounting Methodology**:
+  - **Weighted-Average Cost Basis**: Realized P&L from partial or full `MANUAL_SELL_RECORD` entries is calculated deterministically using weighted-average cost basis over user-recorded historical lots. If a sell quantity exceeds recorded open lots, TradeSmart AI flags an explicit incomplete-history warning and never invents missing purchase lots.
+  - **Time-Weighted Return (TWR) & XIRR**: Chain-linked TWR isolates market return from external cash-flow timing; annualized TWR is omitted whenever the verified observation window is shorter than 90 calendar days. XIRR requires at least 7 calendar days of dated cash flows with both outflows and inflows/terminal valuation, otherwise reporting `INSUFFICIENT_DATA`.
+  - **Tax, Corporate-Action & Fee Exclusions**: Estimates do not constitute official capital-gains tax reports, SEBI portfolio statements, or depository valuations. Unrecorded brokerage fees, STT, stamp duty, demat charges, fractional corporate actions, or missing historical transactions will cause differences relative to official broker/CDSL/NSDL statements.
+- **Benchmark Comparison Disclaimer**: Comparisons against `NIFTY 50`, `SENSEX`, or `BANK NIFTY` use verified overlapping IST trading dates normalized to base `100` for educational context only. Index levels are price-return series unless a total-return index feed is explicitly connected, and historical outperformance or underperformance never predicts future results.
+- **Informational Alerts & Optional AI Explanations**: Portfolio alerts are non-advisory monitoring notifications only and never trigger automated orders. Optional AI portfolio explanations strictly summarize verified deterministic portfolio metrics through Phase 8's evidence validator and never recommend buying, selling, or rebalancing securities.
+
+---
+
+## 8. Essential Platform Policies (Published in UI)
 
 Accessible anytime from the sidebar (`Legal & Disclosures` -> `/#/legal-trust`) and footer:
 1. **Financial & Investment Risk Disclaimer**
@@ -40,3 +84,5 @@ Accessible anytime from the sidebar (`Legal & Disclosures` -> `/#/legal-trust`) 
 5. **Subscription Cancellation Policy**
 6. **Subscription Refund Policy**
 7. **SEBI Regulatory Readiness Notice**
+
+

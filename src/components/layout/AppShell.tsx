@@ -16,6 +16,7 @@ import {
   Menu,
   Scale,
   Settings,
+  ShieldAlert,
   SlidersHorizontal,
   TrendingUp,
   User,
@@ -59,6 +60,7 @@ const ICON_MAP: Record<NavItemDefinition['iconName'], React.ReactNode> = {
   Bell: <Bell className="h-4 w-4" aria-hidden="true" />,
   Settings: <Settings className="h-4 w-4" aria-hidden="true" />,
   Scale: <Scale className="h-4 w-4" aria-hidden="true" />,
+  ShieldAlert: <ShieldAlert className="h-4 w-4" aria-hidden="true" />,
   HelpCircle: <HelpCircle className="h-4 w-4" aria-hidden="true" />,
 };
 

@@ -1,5 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Bookmark, Edit3, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import {
+  Bookmark,
+  CandlestickChart,
+  Edit3,
+  GitCompare,
+  Plus,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  StickyNote,
+  Trash2,
+} from 'lucide-react';
 import type { NavRouteId } from '../config/navigation';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -9,10 +20,12 @@ import {
   fetchWatchlists,
   removeWatchlistSymbol,
   renameWatchlist,
+  updateWatchlistItemNotesApi,
 } from '../services/apiClient';
 import type {
   ExchangeCode,
   FeedStatusBannerDto,
+  WatchlistSortFieldDto,
   WatchlistWithItemsDto,
 } from '../types/foundation';
 import { formatInrAmount } from '../utils/dashboardModel';
@@ -33,16 +46,31 @@ import {
 
 export interface WatchlistsPageProps {
   onNavigate: (route: NavRouteId | 'login' | 'register') => void;
+  onOpenStockChart?: (exchange: ExchangeCode, symbol: string) => void;
+  onCompareSymbols?: (instruments: Array<{ exchange: ExchangeCode; symbol: string }>) => void;
 }
 
-export function WatchlistsPage({ onNavigate }: WatchlistsPageProps) {
+export function WatchlistsPage({
+  onNavigate,
+  onOpenStockChart,
+  onCompareSymbols,
+}: WatchlistsPageProps) {
   const { isAuthenticated, isDatabaseConnected, executeWithAuth, user } = useAuth();
   const [watchlists, setWatchlists] = useState<WatchlistWithItemsDto[]>([]);
   const [feedStatus, setFeedStatus] = useState<FeedStatusBannerDto | null>(null);
-  const [quota, setQuota] = useState<{ maxWatchlists: number; maxSymbolsPerWatchlist: number } | null>(null);
+  const [quota, setQuota] = useState<{
+    maxWatchlists: number;
+    maxSymbolsPerWatchlist: number;
+    maxComparisonInstruments: number;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
+
+  // Phase 7 Watchlist Intelligence query controls
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState<WatchlistSortFieldDto>('createdAt');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
   const [newListName, setNewListName] = useState('');
   const [creatingList, setCreatingList] = useState(false);
@@ -50,31 +78,54 @@ export function WatchlistsPage({ onNavigate }: WatchlistsPageProps) {
   const [selectedListId, setSelectedListId] = useState<string | null>(null);
   const [symbolInput, setSymbolInput] = useState('');
   const [exchangeInput, setExchangeInput] = useState<ExchangeCode>('NSE');
+  const [symbolNotesInput, setSymbolNotesInput] = useState('');
   const [addingSymbol, setAddingSymbol] = useState(false);
 
   const [renameTarget, setRenameTarget] = useState<{ id: string; name: string } | null>(null);
+  const [noteTarget, setNoteTarget] = useState<{
+    watchlistId: string;
+    itemId: string;
+    symbol: string;
+    exchange: ExchangeCode;
+    notes: string;
+  } | null>(null);
+  const [savingNote, setSavingNote] = useState(false);
 
-  const loadData = useCallback(async () => {
-    if (!isAuthenticated) return;
-    setLoading(true);
-    setErrorMessage(null);
-    try {
-      const res = await executeWithAuth((token) => fetchWatchlists(token));
-      setWatchlists(res.watchlists);
-      setFeedStatus(res.feedStatus ?? null);
-      setQuota({
-        maxWatchlists: res.quota.maxWatchlists,
-        maxSymbolsPerWatchlist: res.quota.maxSymbolsPerWatchlist,
-      });
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to load saved watchlists.');
-    } finally {
-      setLoading(false);
-    }
-  }, [executeWithAuth, isAuthenticated]);
+  const loadData = useCallback(
+    async (overrides?: {
+      sortBy?: WatchlistSortFieldDto;
+      sortDir?: 'asc' | 'desc';
+      q?: string;
+    }) => {
+      if (!isAuthenticated) return;
+      setLoading(true);
+      setErrorMessage(null);
+      try {
+        const res = await executeWithAuth((token) =>
+          fetchWatchlists(token, {
+            sortBy: overrides?.sortBy ?? sortBy,
+            sortDir: overrides?.sortDir ?? sortDir,
+            q: overrides && 'q' in overrides ? overrides.q : searchQuery,
+          }),
+        );
+        setWatchlists(res.watchlists);
+        setFeedStatus(res.feedStatus ?? null);
+        setQuota({
+          maxWatchlists: res.quota.maxWatchlists,
+          maxSymbolsPerWatchlist: res.quota.maxSymbolsPerWatchlist,
+          maxComparisonInstruments: res.quota.maxComparisonInstruments ?? 2,
+        });
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to load saved watchlists.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [executeWithAuth, isAuthenticated, searchQuery, sortBy, sortDir],
+  );
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
 
   const handleCreateWatchlist = async (e: React.FormEvent) => {
@@ -132,6 +183,7 @@ export function WatchlistsPage({ onNavigate }: WatchlistsPageProps) {
         addWatchlistSymbol(token, selectedListId, {
           exchange: exchangeInput,
           symbol: symbolInput.trim().toUpperCase(),
+          notes: symbolNotesInput.trim() || undefined,
         }),
       );
       setWatchlists((prev) =>
@@ -140,6 +192,7 @@ export function WatchlistsPage({ onNavigate }: WatchlistsPageProps) {
         ),
       );
       setSymbolInput('');
+      setSymbolNotesInput('');
       setSelectedListId(null);
       setNoticeMessage(res.validation.notice);
       void loadData();
@@ -147,6 +200,41 @@ export function WatchlistsPage({ onNavigate }: WatchlistsPageProps) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to add symbol.');
     } finally {
       setAddingSymbol(false);
+    }
+  };
+
+  const handleSaveItemNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!noteTarget) return;
+    setSavingNote(true);
+    setErrorMessage(null);
+    try {
+      const res = await executeWithAuth((token) =>
+        updateWatchlistItemNotesApi(
+          token,
+          noteTarget.watchlistId,
+          noteTarget.itemId,
+          noteTarget.notes.trim(),
+        ),
+      );
+      setWatchlists((prev) =>
+        prev.map((wl) =>
+          wl.id === noteTarget.watchlistId
+            ? {
+                ...wl,
+                items: wl.items.map((it) =>
+                  it.id === noteTarget.itemId ? { ...it, notes: res.item.notes ?? '' } : it,
+                ),
+              }
+            : wl,
+        ),
+      );
+      setNoteTarget(null);
+      setNoticeMessage(`Updated research note for ${noteTarget.exchange}:${noteTarget.symbol}.`);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to save note.');
+    } finally {
+      setSavingNote(false);
     }
   };
 
@@ -164,26 +252,50 @@ export function WatchlistsPage({ onNavigate }: WatchlistsPageProps) {
     }
   };
 
+  const handleCompareWatchlist = (wl: WatchlistWithItemsDto) => {
+    const cap = quota?.maxComparisonInstruments ?? 2;
+    const instruments = wl.items.slice(0, cap).map((item) => ({
+      exchange: item.exchange,
+      symbol: item.symbol,
+    }));
+    if (instruments.length < 2) {
+      setErrorMessage('Add at least 2 symbols to a watchlist to compare them side by side.');
+      return;
+    }
+    if (onCompareSymbols) {
+      onCompareSymbols(instruments);
+    } else {
+      onNavigate('stock-screener');
+    }
+  };
+
   return (
     <ResponsiveContainer className="space-y-6">
       <GlassCard padding="md" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-white">NSE &amp; BSE Watchlists</h1>
+            <h1 className="text-xl font-bold text-white">NSE &amp; BSE Watchlist Intelligence</h1>
             <TierBadge tier={user?.tier ?? 'FREE'} />
           </div>
           <p className="text-xs text-[var(--ts-text-secondary)]">
-            Persisted watchlists governed by server-side subscription quotas with verified market quotes when configured.
+            Persisted watchlists with sorting, search, custom research notes, provenance-tagged quotes, and quick side-by-side comparison.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           {quota && (
-            <div className="text-xs text-[var(--ts-text-muted)] ts-tabular">
+            <div className="mr-1 text-xs text-[var(--ts-text-muted)] ts-tabular">
               Watchlists: <strong className="text-white">{watchlists.length}</strong> / {quota.maxWatchlists} · Max symbols/list:{' '}
               <strong className="text-white">{quota.maxSymbolsPerWatchlist}</strong>
             </div>
           )}
+          <SecondaryButton
+            size="sm"
+            leftIcon={<SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />}
+            onClick={() => onNavigate('stock-screener')}
+          >
+            Stock Screener
+          </SecondaryButton>
           {isAuthenticated && (
             <SecondaryButton
               size="sm"
@@ -231,7 +343,7 @@ export function WatchlistsPage({ onNavigate }: WatchlistsPageProps) {
             title="Sign in to save NSE & BSE watchlists"
             description={
               isDatabaseConnected
-                ? 'Watchlists and tracked symbols persist to your authenticated PostgreSQL account across sessions.'
+                ? 'Watchlists, tracked symbols, and custom research notes persist to your authenticated PostgreSQL account across sessions.'
                 : 'PostgreSQL persistence requires DATABASE_URL to be configured. Sign in once configured to save watchlists.'
             }
             action={
@@ -248,26 +360,94 @@ export function WatchlistsPage({ onNavigate }: WatchlistsPageProps) {
         </GlassCard>
       ) : (
         <>
-          <GlassCard padding="md">
-            <form onSubmit={handleCreateWatchlist} className="flex flex-col gap-3 sm:flex-row sm:items-end">
-              <div className="flex-1">
-                <TextInput
-                  label="Create New Watchlist"
-                  placeholder="e.g., NIFTY Large-Cap Momentum"
-                  value={newListName}
-                  onChange={(e) => setNewListName(e.target.value)}
-                />
+          <div className="grid gap-4 lg:grid-cols-12">
+            <GlassCard padding="md" className="lg:col-span-6">
+              <form onSubmit={handleCreateWatchlist} className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                <div className="flex-1">
+                  <TextInput
+                    label="Create New Watchlist"
+                    placeholder="e.g., NIFTY Large-Cap Momentum"
+                    value={newListName}
+                    onChange={(e) => setNewListName(e.target.value)}
+                  />
+                </div>
+                <PrimaryButton
+                  type="submit"
+                  size="md"
+                  loading={creatingList}
+                  leftIcon={<Plus className="h-4 w-4" aria-hidden="true" />}
+                >
+                  Create Watchlist
+                </PrimaryButton>
+              </form>
+            </GlassCard>
+
+            <GlassCard padding="md" className="lg:col-span-6">
+              <div className="grid gap-3 sm:grid-cols-12 sm:items-end">
+                <div className="sm:col-span-6">
+                  <label
+                    htmlFor="watchlist-search-input"
+                    className="mb-1 block text-xs font-medium text-[var(--ts-text-secondary)]"
+                  >
+                    Search Watchlists
+                  </label>
+                  <div className="relative">
+                    <Search
+                      className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ts-text-muted)]"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="watchlist-search-input"
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Symbol, company, or note..."
+                      className="w-full rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] py-2 pl-8 pr-3 text-xs text-white placeholder:text-[var(--ts-text-muted)] focus:border-emerald-500/60 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="sm:col-span-4">
+                  <label
+                    htmlFor="watchlist-sort-select"
+                    className="mb-1 block text-xs font-medium text-[var(--ts-text-secondary)]"
+                  >
+                    Sort By
+                  </label>
+                  <select
+                    id="watchlist-sort-select"
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as WatchlistSortFieldDto)}
+                    className="w-full rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] px-2.5 py-2 text-xs text-white focus:border-emerald-500/60 focus:outline-none"
+                  >
+                    <option value="createdAt">Date Added</option>
+                    <option value="symbol">Symbol (A–Z)</option>
+                    <option value="exchange">Exchange</option>
+                    <option value="lastPrice">Last Price</option>
+                    <option value="changePercent">Change %</option>
+                  </select>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="watchlist-dir-select"
+                    className="mb-1 block text-xs font-medium text-[var(--ts-text-secondary)]"
+                  >
+                    Order
+                  </label>
+                  <select
+                    id="watchlist-dir-select"
+                    value={sortDir}
+                    onChange={(e) => setSortDir(e.target.value as 'asc' | 'desc')}
+                    className="w-full rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] px-2.5 py-2 text-xs text-white focus:border-emerald-500/60 focus:outline-none"
+                  >
+                    <option value="asc">Asc</option>
+                    <option value="desc">Desc</option>
+                  </select>
+                </div>
               </div>
-              <PrimaryButton
-                type="submit"
-                size="md"
-                loading={creatingList}
-                leftIcon={<Plus className="h-4 w-4" aria-hidden="true" />}
-              >
-                Create Watchlist
-              </PrimaryButton>
-            </form>
-          </GlassCard>
+            </GlassCard>
+          </div>
 
           {loading ? (
             <LoadingSkeleton variant="table" rows={4} />
@@ -276,25 +456,37 @@ export function WatchlistsPage({ onNavigate }: WatchlistsPageProps) {
               <EmptyState
                 icon={<Bookmark className="h-6 w-6" aria-hidden="true" />}
                 title="No saved watchlists yet"
-                description="Create your first NSE/BSE watchlist above to track equity symbols."
+                description="Create your first NSE/BSE watchlist above to track equity symbols and custom notes."
               />
             </GlassCard>
           ) : (
             <div className="grid gap-5 lg:grid-cols-2">
               {watchlists.map((wl) => (
                 <GlassCard key={wl.id} padding="md" className="space-y-4">
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
                       <h2 className="text-base font-semibold text-white">{wl.name}</h2>
                       <p className="text-xs text-[var(--ts-text-muted)] ts-tabular">
-                        {wl.items.length} / {quota?.maxSymbolsPerWatchlist ?? 10} symbols
+                        {wl.totalItemCount ?? wl.items.length} / {quota?.maxSymbolsPerWatchlist ?? 10} symbols
+                        {searchQuery.trim() ? ` · showing ${wl.items.length} match(es)` : ''}
                       </p>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <SecondaryButton
+                        size="sm"
+                        disabled={wl.items.length < 2}
+                        leftIcon={<GitCompare className="h-3.5 w-3.5" aria-hidden="true" />}
+                        onClick={() => handleCompareWatchlist(wl)}
+                      >
+                        Compare
+                      </SecondaryButton>
                       <SecondaryButton
                         size="sm"
                         leftIcon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
-                        onClick={() => setSelectedListId(wl.id)}
+                        onClick={() => {
+                          setSelectedListId(wl.id);
+                          setSymbolNotesInput('');
+                        }}
                       >
                         Add Symbol
                       </SecondaryButton>
@@ -319,18 +511,20 @@ export function WatchlistsPage({ onNavigate }: WatchlistsPageProps) {
 
                   {wl.items.length === 0 ? (
                     <p className="rounded-lg border border-dashed border-[var(--ts-border-subtle)] p-4 text-center text-xs text-[var(--ts-text-muted)]">
-                      No symbols added yet. Use Add Symbol to add NSE or BSE tickers.
+                      {searchQuery.trim()
+                        ? 'No symbols in this watchlist match your search query.'
+                        : 'No symbols added yet. Use Add Symbol to track NSE or BSE tickers.'}
                     </p>
                   ) : (
                     <div className="overflow-x-auto rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)]">
-                      <table className="w-full text-left text-xs">
+                      <table className="w-full min-w-[500px] text-left text-xs">
                         <thead>
                           <tr className="border-b border-[var(--ts-border-subtle)] text-[var(--ts-text-muted)]">
-                            <th scope="col" className="px-3 py-2">Symbol</th>
+                            <th scope="col" className="px-3 py-2">Symbol / Note</th>
                             <th scope="col" className="px-3 py-2">Exchange</th>
                             <th scope="col" className="px-3 py-2 text-right">Last Feed Price</th>
-                            <th scope="col" className="px-3 py-2 text-right">Mode / Time</th>
-                            <th scope="col" className="px-3 py-2 text-right">Remove</th>
+                            <th scope="col" className="px-3 py-2 text-right">Provenance / Freshness</th>
+                            <th scope="col" className="px-3 py-2 text-right">Actions</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[var(--ts-border-subtle)]">
@@ -348,8 +542,30 @@ export function WatchlistsPage({ onNavigate }: WatchlistsPageProps) {
 
                             return (
                               <tr key={item.id}>
-                                <td className="px-3 py-2 font-semibold text-white">{item.symbol}</td>
-                                <td className="px-3 py-2 text-emerald-400">{item.exchange}</td>
+                                <td className="px-3 py-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenStockChart
+                                        ? onOpenStockChart(item.exchange, item.symbol)
+                                        : onNavigate('stock-charts')
+                                    }
+                                    className="text-left font-semibold text-white hover:text-emerald-300 transition-colors"
+                                  >
+                                    {item.symbol}
+                                  </button>
+                                  {q?.companyName && (
+                                    <div className="max-w-[160px] truncate text-[10px] text-[var(--ts-text-muted)]">
+                                      {q.companyName}
+                                    </div>
+                                  )}
+                                  {item.notes && (
+                                    <div className="mt-0.5 max-w-[180px] truncate text-[11px] text-sky-300/90">
+                                      Note: {item.notes}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 font-medium text-emerald-400">{item.exchange}</td>
                                 <td className="px-3 py-2 text-right ts-tabular">
                                   {q && q.lastPrice !== null ? (
                                     <div>
@@ -365,7 +581,10 @@ export function WatchlistsPage({ onNavigate }: WatchlistsPageProps) {
                                 <td className="px-3 py-2 text-right text-[11px] text-[var(--ts-text-muted)]">
                                   {q ? (
                                     <div>
-                                      <div>{q.provenance.feedMode}</div>
+                                      <div className="text-slate-200">
+                                        {q.provenance.feedMode} · {q.freshness ?? 'DELAYED'}
+                                      </div>
+                                      <div>{q.provenance.sourceName}</div>
                                       <div>{formatIstTimestamp(q.provenance.exchangeTimestamp ?? q.provenance.marketTimestamp)}</div>
                                     </div>
                                   ) : (
@@ -373,14 +592,47 @@ export function WatchlistsPage({ onNavigate }: WatchlistsPageProps) {
                                   )}
                                 </td>
                                 <td className="px-3 py-2 text-right">
-                                  <button
-                                    type="button"
-                                    aria-label={`Remove ${item.symbol} from ${wl.name}`}
-                                    onClick={() => handleRemoveSymbol(wl.id, item.id)}
-                                    className="rounded p-1 text-[var(--ts-text-muted)] hover:text-rose-400"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                  </button>
+                                  <div className="inline-flex items-center justify-end gap-1">
+                                    <button
+                                      type="button"
+                                      aria-label={`Edit note for ${item.exchange}:${item.symbol}`}
+                                      title="Edit Research Note"
+                                      onClick={() =>
+                                        setNoteTarget({
+                                          watchlistId: wl.id,
+                                          itemId: item.id,
+                                          symbol: item.symbol,
+                                          exchange: item.exchange,
+                                          notes: item.notes ?? '',
+                                        })
+                                      }
+                                      className="rounded p-1 text-sky-400 hover:text-sky-300"
+                                    >
+                                      <StickyNote className="h-3.5 w-3.5" aria-hidden="true" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={`Open chart for ${item.exchange}:${item.symbol}`}
+                                      title="Open Stock Chart"
+                                      onClick={() =>
+                                        onOpenStockChart
+                                          ? onOpenStockChart(item.exchange, item.symbol)
+                                          : onNavigate('stock-charts')
+                                      }
+                                      className="rounded p-1 text-emerald-400 hover:text-emerald-300"
+                                    >
+                                      <CandlestickChart className="h-3.5 w-3.5" aria-hidden="true" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={`Remove ${item.symbol} from ${wl.name}`}
+                                      title="Remove Symbol"
+                                      onClick={() => handleRemoveSymbol(wl.id, item.id)}
+                                      className="rounded p-1 text-[var(--ts-text-muted)] hover:text-rose-400"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                    </button>
+                                  </div>
                                 </td>
                               </tr>
                             );
@@ -419,12 +671,48 @@ export function WatchlistsPage({ onNavigate }: WatchlistsPageProps) {
               { value: 'BSE', label: 'BSE' },
             ]}
           />
+          <TextInput
+            label="Research Note (optional)"
+            placeholder="e.g., Tracking Q4 earnings & SMA50 support"
+            value={symbolNotesInput}
+            onChange={(e) => setSymbolNotesInput(e.target.value)}
+          />
           <div className="flex justify-end gap-2 pt-2">
             <SecondaryButton type="button" size="sm" onClick={() => setSelectedListId(null)}>
               Cancel
             </SecondaryButton>
             <PrimaryButton type="submit" size="sm" loading={addingSymbol}>
               Add to Watchlist
+            </PrimaryButton>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={noteTarget !== null}
+        onClose={() => setNoteTarget(null)}
+        title={
+          noteTarget
+            ? `Research Note — ${noteTarget.exchange}:${noteTarget.symbol}`
+            : 'Research Note'
+        }
+        description="Personal notes persist to your account (max 500 characters)."
+      >
+        <form onSubmit={handleSaveItemNote} className="space-y-3 text-xs">
+          <TextInput
+            label="Note"
+            placeholder="Add personal tracking notes..."
+            value={noteTarget?.notes ?? ''}
+            onChange={(e) =>
+              setNoteTarget((prev) => (prev ? { ...prev, notes: e.target.value } : null))
+            }
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <SecondaryButton type="button" size="sm" onClick={() => setNoteTarget(null)}>
+              Cancel
+            </SecondaryButton>
+            <PrimaryButton type="submit" size="sm" loading={savingNote}>
+              Save Note
             </PrimaryButton>
           </div>
         </form>

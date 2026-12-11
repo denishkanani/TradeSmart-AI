@@ -22,6 +22,24 @@ export interface AppEnvConfig {
     apiKey: string | null;
     defaultModel: string;
   };
+  ai: {
+    provider: string;
+    configured: boolean;
+    defaultModel: string;
+    timeoutMs: number;
+    maxRetries: number;
+    cacheTtlSeconds: number;
+    maxInputTokens: number;
+    maxOutputTokens: number;
+    freeDailyRequests: number;
+    paidDailyRequests: number;
+    freeHistoryLimit: number;
+    paidHistoryLimit: number;
+  };
+  news: {
+    provider: string;
+    configured: boolean;
+  };
   database: {
     configured: boolean;
     url: string | null;
@@ -104,6 +122,26 @@ export interface AppEnvConfig {
     paymentGatewayProvider: string;
     paymentGatewayConfigured: boolean;
   };
+  risk: {
+    volLowMaxPct: number;
+    volModerateMaxPct: number;
+    volHighMaxPct: number;
+    correlationMinSamples: number;
+    scenarioMinPct: number;
+    scenarioMaxPct: number;
+    freeHistoryLimit: number;
+    paidHistoryLimit: number;
+    cacheTtlSeconds: number;
+  };
+  portfolio: {
+    freeMaxPortfolios: number;
+    paidMaxPortfolios: number;
+    freeMaxTransactions: number;
+    paidMaxTransactions: number;
+    freeMaxAlerts: number;
+    paidMaxAlerts: number;
+    cacheTtlSeconds: number;
+  };
 }
 
 const VALID_MODES = new Set<DataFeedMode>(['LIVE', 'DELAYED', 'HISTORICAL', 'MOCK']);
@@ -122,6 +160,15 @@ function parseOptionalPositiveNumber(raw: string | undefined): number | null {
   const parsed = Number(raw.trim());
   if (!Number.isFinite(parsed) || parsed <= 0) {
     throw new Error(`Invalid optional numeric environment value "${raw}".`);
+  }
+  return parsed;
+}
+
+function parseBoundedNumber(raw: string | undefined, fallback: number, min: number, max: number): number {
+  if (!raw || raw.trim() === '') return fallback;
+  const parsed = Number(raw.trim());
+  if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+    throw new Error(`Invalid numeric environment value "${raw}" (expected number between ${min} and ${max}).`);
   }
   return parsed;
 }
@@ -245,7 +292,30 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
     gemini: {
       configured: Boolean(geminiApiKey),
       apiKey: geminiApiKey,
-      defaultModel: source.GEMINI_MODEL_DEFAULT?.trim() || 'gemini-2.5-flash',
+      defaultModel: source.GEMINI_MODEL_DEFAULT?.trim() || 'gemini-4-hydrogen',
+    },
+    ai: {
+      provider:
+        source.AI_PROVIDER?.trim().toLowerCase() ||
+        (geminiApiKey ? 'google-genai' : 'unconfigured'),
+      configured: Boolean(
+        (source.AI_PROVIDER?.trim().toLowerCase() || 'google-genai') === 'google-genai' &&
+          geminiApiKey,
+      ),
+      defaultModel: source.GEMINI_MODEL_DEFAULT?.trim() || 'gemini-4-hydrogen',
+      timeoutMs: parsePositiveInt(source.AI_TIMEOUT_MS, 20_000, 1000, 120_000),
+      maxRetries: parsePositiveInt(source.AI_MAX_RETRIES, 2, 0, 5),
+      cacheTtlSeconds: parsePositiveInt(source.AI_CACHE_TTL_SECONDS, 300, 15, 86_400),
+      maxInputTokens: parsePositiveInt(source.AI_MAX_INPUT_TOKENS, 12_000, 1000, 128_000),
+      maxOutputTokens: parsePositiveInt(source.AI_MAX_OUTPUT_TOKENS, 4096, 256, 32_768),
+      freeDailyRequests: parsePositiveInt(source.AI_FREE_DAILY_REQUESTS, 5, 1, 500),
+      paidDailyRequests: parsePositiveInt(source.AI_PAID_DAILY_REQUESTS, 100, 1, 5000),
+      freeHistoryLimit: parsePositiveInt(source.AI_FREE_HISTORY_LIMIT, 10, 1, 200),
+      paidHistoryLimit: parsePositiveInt(source.AI_PAID_HISTORY_LIMIT, 200, 1, 5000),
+    },
+    news: {
+      provider: source.NEWS_PROVIDER?.trim().toLowerCase() || 'unconfigured',
+      configured: false,
     },
     database: {
       configured: Boolean(databaseUrl),
@@ -347,6 +417,26 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
       paymentGatewayProvider: source.PAYMENT_GATEWAY_PROVIDER?.trim() || 'unconfigured',
       paymentGatewayConfigured: razorpayConfigured,
     },
+    risk: {
+      volLowMaxPct: parseBoundedNumber(source.RISK_VOL_LOW_MAX, 15, 1, 100),
+      volModerateMaxPct: parseBoundedNumber(source.RISK_VOL_MODERATE_MAX, 30, 2, 150),
+      volHighMaxPct: parseBoundedNumber(source.RISK_VOL_HIGH_MAX, 50, 5, 300),
+      correlationMinSamples: parsePositiveInt(source.RISK_CORRELATION_MIN_SAMPLES, 20, 5, 252),
+      scenarioMinPct: parseBoundedNumber(source.RISK_SCENARIO_MIN_PCT, -60, -90, -1),
+      scenarioMaxPct: parseBoundedNumber(source.RISK_SCENARIO_MAX_PCT, 60, 1, 200),
+      freeHistoryLimit: parsePositiveInt(source.RISK_FREE_HISTORY_LIMIT, 10, 1, 100),
+      paidHistoryLimit: parsePositiveInt(source.RISK_PAID_HISTORY_LIMIT, 200, 1, 2000),
+      cacheTtlSeconds: parsePositiveInt(source.RISK_CACHE_TTL_SECONDS, 300, 15, 86_400),
+    },
+    portfolio: {
+      freeMaxPortfolios: parsePositiveInt(source.PORTFOLIO_FREE_MAX_PORTFOLIOS, 1, 1, 50),
+      paidMaxPortfolios: parsePositiveInt(source.PORTFOLIO_PAID_MAX_PORTFOLIOS, 10, 1, 200),
+      freeMaxTransactions: parsePositiveInt(source.PORTFOLIO_FREE_MAX_TRANSACTIONS, 50, 5, 5000),
+      paidMaxTransactions: parsePositiveInt(source.PORTFOLIO_PAID_MAX_TRANSACTIONS, 5000, 50, 100_000),
+      freeMaxAlerts: parsePositiveInt(source.PORTFOLIO_FREE_MAX_ALERTS, 3, 1, 50),
+      paidMaxAlerts: parsePositiveInt(source.PORTFOLIO_PAID_MAX_ALERTS, 50, 1, 500),
+      cacheTtlSeconds: parsePositiveInt(source.PORTFOLIO_CACHE_TTL_SECONDS, 60, 5, 3600),
+    },
   };
 }
 
@@ -359,6 +449,16 @@ export function getSafeConfigSummary(config: AppEnvConfig) {
     port: config.port,
     services: {
       geminiAi: { configured: config.gemini.configured, defaultModel: config.gemini.defaultModel },
+      aiIntelligence: {
+        provider: config.ai.provider,
+        configured: config.ai.configured,
+        defaultModel: config.ai.defaultModel,
+        timeoutMs: config.ai.timeoutMs,
+      },
+      newsIntelligence: {
+        provider: config.news.provider,
+        configured: config.news.configured,
+      },
       postgresql: { configured: config.database.configured },
       redisCache: { configured: config.redis.configured, fallback: 'in-memory-ttl' },
       authentication: { configured: config.auth.configured },
@@ -375,6 +475,22 @@ export function getSafeConfigSummary(config: AppEnvConfig) {
       timeoutMs: config.marketData.timeoutMs,
       rateLimitPerMinute: config.marketData.rateLimitPerMinute,
       brokerAdaptersConfigured: config.marketData.credentialsConfigured,
+    },
+    riskEngine: {
+      volLowMaxPct: config.risk.volLowMaxPct,
+      volModerateMaxPct: config.risk.volModerateMaxPct,
+      volHighMaxPct: config.risk.volHighMaxPct,
+      correlationMinSamples: config.risk.correlationMinSamples,
+      scenarioMinPct: config.risk.scenarioMinPct,
+      scenarioMaxPct: config.risk.scenarioMaxPct,
+    },
+    portfolioEngine: {
+      freeMaxPortfolios: config.portfolio.freeMaxPortfolios,
+      paidMaxPortfolios: config.portfolio.paidMaxPortfolios,
+      freeMaxTransactions: config.portfolio.freeMaxTransactions,
+      paidMaxTransactions: config.portfolio.paidMaxTransactions,
+      freeMaxAlerts: config.portfolio.freeMaxAlerts,
+      paidMaxAlerts: config.portfolio.paidMaxAlerts,
     },
   };
 }

@@ -89,7 +89,9 @@ const INTERVAL_EXPECTED_MS: Record<ChartInterval, number> = {
   '1m': 60_000,
   '5m': 300_000,
   '15m': 900_000,
+  '30m': 1_800_000,
   '1h': 3_600_000,
+  '4h': 14_400_000,
   '1D': 86_400_000,
   '1W': 7 * 86_400_000,
   '1M': 31 * 86_400_000,
@@ -98,6 +100,7 @@ const INTERVAL_EXPECTED_MS: Record<ChartInterval, number> = {
 /**
  * Validates, normalizes, deduplicates, and sorts historical OHLCV candles chronologically.
  * Strictly rejects malformed candles or violated OHLC relationships (high < open/close/low, low > open/close, negative values).
+ * Preserves missing upstream volume as null rather than fabricating 0.
  */
 export function normalizeAndValidateCandles(
   rawCandles: RawCandleInput[],
@@ -120,19 +123,19 @@ export function normalizeAndValidateCandles(
     const high = toFiniteNumberOrNull(bar.high);
     const low = toFiniteNumberOrNull(bar.low);
     const close = toFiniteNumberOrNull(bar.close);
-    const volume = bar.volume === undefined || bar.volume === null ? 0 : toFiniteNumberOrNull(bar.volume);
+    const hasRawVolume = bar.volume !== undefined && bar.volume !== null && bar.volume !== '';
+    const volume = hasRawVolume ? toFiniteNumberOrNull(bar.volume) : null;
 
     if (
       open === null ||
       high === null ||
       low === null ||
       close === null ||
-      volume === null ||
       open <= 0 ||
       high <= 0 ||
       low <= 0 ||
       close <= 0 ||
-      volume < 0
+      (hasRawVolume && (volume === null || volume < 0))
     ) {
       throw new MarketProviderError(
         'INVALID_RESPONSE',
@@ -154,7 +157,7 @@ export function normalizeAndValidateCandles(
       high: Number(high.toFixed(4)),
       low: Number(low.toFixed(4)),
       close: Number(close.toFixed(4)),
-      volume: Math.trunc(volume),
+      volume: volume !== null ? Math.trunc(volume) : null,
     });
   }
 
@@ -185,7 +188,10 @@ export function normalizeAndValidateCandles(
   let missingIntervalsNote: string | null = null;
   if (deduplicated.length === 0) {
     missingIntervalsNote = 'No historical candles returned by provider for requested window.';
-  } else if (deduplicated.length >= 2 && (interval === '1m' || interval === '5m' || interval === '15m')) {
+  } else if (
+    deduplicated.length >= 2 &&
+    (interval === '1m' || interval === '5m' || interval === '15m' || interval === '30m')
+  ) {
     const expectedMs = INTERVAL_EXPECTED_MS[interval];
     let intradayGaps = 0;
     for (let i = 1; i < deduplicated.length; i++) {
