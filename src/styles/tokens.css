@@ -1,0 +1,110 @@
+/**
+ * @fileoverview Centralized CSS Design Tokens for TradeSmart AI (Phase 2 Design System).
+ * Dark institutional terminal palette with neon emerald primary accents and tabular financial numerals.
+ */
+
+:root {
+  /* === Background & Canvas Tokens === */
+  --ts-bg-canvas: #06090f;
+  --ts-bg-elevated: #0b101a;
+  --ts-bg-surface: #101724;
+  --ts-bg-surface-hover: #151f30;
+  --ts-bg-surface-active: #19253a;
+  --ts-bg-glass: rgba(13, 19, 31, 0.76);
+  --ts-bg-glass-strong: rgba(10, 15, 25, 0.9);
+  --ts-bg-overlay: rgba(3, 6, 12, 0.78);
+
+  /* === Primary & Secondary Brand Accents === */
+  --ts-color-primary: #10b981;
+  --ts-color-primary-bright: #00e676;
+  --ts-color-primary-hover: #059669;
+  --ts-color-primary-muted: rgba(16, 185, 129, 0.14);
+  --ts-color-secondary: #38bdf8;
+  --ts-color-secondary-hover: #0ea5e9;
+  --ts-color-secondary-muted: rgba(56, 189, 248, 0.14);
+
+  /* === Text & Foreground Tokens === */
+  --ts-text-primary: #f8fafc;
+  --ts-text-secondary: #cbd5e1;
+  --ts-text-muted: #94a3b8;
+  --ts-text-subtle: #64748b;
+  --ts-text-on-primary: #04120c;
+
+  /* === Border Tokens === */
+  --ts-border-subtle: rgba(148, 163, 184, 0.14);
+  --ts-border-default: rgba(148, 163, 184, 0.24);
+  --ts-border-strong: rgba(148, 163, 184, 0.38);
+  --ts-border-emerald: rgba(16, 185, 129, 0.36);
+  --ts-border-focus: #34d399;
+
+  /* === Market Semantic Colors === */
+  --ts-market-positive: #10b981;
+  --ts-market-positive-text: #34d399;
+  --ts-market-positive-bg: rgba(16, 185, 129, 0.12);
+  --ts-market-negative: #f43f5e;
+  --ts-market-negative-text: #fb7185;
+  --ts-market-negative-bg: rgba(244, 63, 94, 0.12);
+  --ts-market-warning: #f59e0b;
+  --ts-market-warning-text: #fbbf24;
+  --ts-market-warning-bg: rgba(245, 158, 11, 0.12);
+  --ts-market-neutral: #94a3b8;
+  --ts-market-neutral-bg: rgba(148, 163, 184, 0.12);
+
+  /* === Typography === */
+  --ts-font-display: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --ts-font-body: 'DM Sans', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --ts-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --ts-text-xs: 0.75rem;
+  --ts-text-sm: 0.875rem;
+  --ts-text-base: 0.9375rem;
+  --ts-text-lg: 1.125rem;
+  --ts-text-xl: 1.25rem;
+  --ts-text-2xl: 1.5rem;
+  --ts-text-3xl: 1.875rem;
+  --ts-text-hero: clamp(1.75rem, 3vw, 2.5rem);
+
+  --ts-weight-regular: 400;
+  --ts-weight-medium: 500;
+  --ts-weight-semibold: 600;
+  --ts-weight-bold: 700;
+
+  /* === Spacing Scale === */
+  --ts-space-1: 0.25rem;
+  --ts-space-2: 0.5rem;
+  --ts-space-3: 0.75rem;
+  --ts-space-4: 1rem;
+  --ts-space-5: 1.25rem;
+  --ts-space-6: 1.5rem;
+  --ts-space-8: 2rem;
+  --ts-space-10: 2.5rem;
+  --ts-space-12: 3rem;
+
+  /* === Border Radius === */
+  --ts-radius-sm: 0.375rem;
+  --ts-radius-md: 0.5rem;
+  --ts-radius-lg: 0.75rem;
+  --ts-radius-xl: 1rem;
+
+  /* === Shadows & Subtle Glow === */
+  --ts-shadow-surface: 0 10px 30px -12px rgba(0, 0, 0, 0.65);
+  --ts-shadow-elevated: 0 20px 44px -16px rgba(0, 0, 0, 0.82);
+  --ts-glow-emerald-subtle: 0 0 24px -6px rgba(16, 185, 129, 0.28);
+  --ts-glow-focus: 0 0 0 2px rgba(6, 9, 15, 1), 0 0 0 4px rgba(52, 211, 153, 0.75);
+
+  /* === Transitions & Animation Durations === */
+  --ts-duration-fast: 120ms;
+  --ts-duration-normal: 180ms;
+  --ts-duration-slow: 280ms;
+  --ts-ease-standard: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* === Z-Index Scale === */
+  --ts-z-base: 0;
+  --ts-z-sticky: 20;
+  --ts-z-sidebar: 30;
+  --ts-z-dropdown: 40;
+  --ts-z-overlay: 50;
+  --ts-z-modal: 60;
+  --ts-z-toast: 70;
+  --ts-z-tooltip: 80;
+}

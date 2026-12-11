@@ -1,0 +1,65 @@
+# TradeSmart AI — Subscription & Entitlement Model
+
+## 1. Design Principles
+
+1. **Zero Hardcoded Pricing**: Subscription prices are never hardcoded in TypeScript source files or React components. Monthly and annual INR prices are injected via environment variables (`SUBSCRIPTION_PAID_MONTHLY_INR`, `SUBSCRIPTION_PAID_ANNUAL_INR`). When unconfigured, the API returns `null` and `pricingConfigured: false`, and the UI renders `"Configured prior to launch"`.
+2. **Strict Separation from Investment Capital**: Subscription fees pay strictly for TradeSmart AI software intelligence features (`purpose: 'PLATFORM_SUBSCRIPTION_FEE'`, `billingCategory: 'SAAS_INTELLIGENCE_SUBSCRIPTION'`).
+3. **Never Paywall Safety & Legal Disclosures**: `EntitlementService.hasFeatureAccess(tier, 'essentialRiskDisclosures')` unconditionally returns `true` across all tiers.
+4. **Honest Gateway Boundary**: `UnconfiguredPaymentGatewayAdapter` throws `SubscriptionGatewayError('PAYMENT_GATEWAY_NOT_CONFIGURED')` until a real subscription payment gateway (such as Razorpay Subscriptions) is configured with server-side credentials.
+
+---
+
+## 2. Environment & Quota Configuration
+
+All tier limits and billing configuration are parsed in `backend/config/env.ts` and exposed cleanly via `buildSubscriptionCatalog(env)` in `backend/config/subscriptions.ts`:
+
+| Variable | Default / Fallback | Purpose |
+| --- | --- | --- |
+| `SUBSCRIPTION_CURRENCY` | `INR` | Billing display currency |
+| `SUBSCRIPTION_PAID_MONTHLY_INR` | `null` (unconfigured) | Optional Paid tier monthly INR price |
+| `SUBSCRIPTION_PAID_ANNUAL_INR` | `null` (unconfigured) | Optional Paid tier annual INR price |
+| `SUBSCRIPTION_FREE_MAX_WATCHLISTS` | `2` | Free tier max watchlists |
+| `SUBSCRIPTION_FREE_MAX_SYMBOLS_PER_WATCHLIST` | `10` | Free tier max symbols per watchlist |
+| `SUBSCRIPTION_FREE_MAX_ALERTS` | `3` | Free tier max active alerts |
+| `SUBSCRIPTION_PAID_MAX_WATCHLISTS` | `25` | Paid tier max watchlists |
+| `SUBSCRIPTION_PAID_MAX_SYMBOLS_PER_WATCHLIST` | `100` | Paid tier max symbols per watchlist |
+| `SUBSCRIPTION_PAID_MAX_ALERTS` | `100` | Paid tier max active alerts |
+| `PAYMENT_GATEWAY_PROVIDER` | `unconfigured` | Active payment adapter identifier |
+
+---
+
+## 3. Subscription Lifecycle & Billing Entities
+
+Defined in `backend/models/entities.ts`:
+
+- **`UserSubscriptionEntity`**: Tracks `tier` (`FREE | PAID`), `planCode`, `status` (`ACTIVE | TRIALING | PAST_DUE | CANCELLED | EXPIRED`), `billingCycle` (`NONE | MONTHLY | ANNUAL`), `startedAt`, `expiresAt`, `cancelledAt`, `autoRenew`, `gatewayProvider`, and `gatewaySubscriptionRef`.
+- **`SubscriptionPaymentEntity`**: Records SaaS billing events with `purpose: 'PLATFORM_SUBSCRIPTION_FEE'`, fixed-precision string `amountInr`, `status` (`PENDING | SUCCEEDED | FAILED | REFUNDED`), and `gatewayPaymentId`.
+- **`SubscriptionInvoiceEntity`**: Tracks GST/tax-ready invoice records (`invoiceNumber`, `subtotalInr`, `taxInr`, `totalInr`, `status: 'ISSUED' | 'VOID' | 'REFUNDED'`).
+
+---
+
+## 4. Feature Gating & Entitlement Enforcement
+
+Backend checks use `EntitlementService` (`backend/services/subscription/entitlement.service.ts`):
+- `hasFeatureAccess(tier, feature)` validates access to all 18 `PlatformFeatureKey` capabilities (`basicMarketOverview`, `advancedStockCharts`, `aiMarketIntelligence`, `advancedStockScreener`, `detailedRiskAnalysis`, `dailyMarketReports`, `whatsappNotifications`, etc.).
+- `checkQuota(tier, resource, currentUsage)` returns `{ allowed, limit, remaining }` for `watchlists`, `symbolsPerWatchlist`, `alerts`, `trackedPortfolios`, `holdingsPerPortfolio`, and `indicatorsPerChart`.
+
+Frontend components in `src/components/subscription/SubscriptionUi.tsx` mirror this boundary:
+- **`TierBadge`**: Clear `Free` / `Pro` / `Free + Pro` tier indicator (never masquerading as a status log).
+- **`FeatureAccessGate`**: Renders locked upgrade previews cleanly when a Free user views Paid intelligence modules, without ever obscuring `Legal & Disclosures`.
+
+---
+
+## 5. API Endpoints & Server-Side Enforcement
+
+- **`GET /api/v1/subscription/plans`** (`backend/routes/subscription.routes.ts`): Public read-only Free and Paid catalog, usage quotas, `paymentGatewayConfigured` flag, and explicit `custodyPolicy` statement.
+- **`GET /api/v1/subscription/me`** (Authenticated): Reads the user's persisted `user_subscriptions` record, live usage counts (`watchlistsUsed`, `portfoliosUsed`), and effective server-enforced entitlements.
+- **`PATCH /api/v1/admin/users/:userId/subscription`** (Strict `ADMIN` RBAC): Allows administrators to adjust tier, plan code, status, and expiry with full audit logging.
+- Watchlist creation, watchlist symbol additions, portfolio creation, and manual holding logs enforce `EntitlementService.checkQuota()` directly on the backend (HTTP `403 SUBSCRIPTION_QUOTA_EXCEEDED`); frontend UI preview toggles never unlock backend quotas or Paid API access.
+
+---
+
+## 6. Cancellation & Refund Model
+
+- **Cancellation**: Users may cancel auto-renewal at any time; Paid tier access remains active until `expiresAt`, after which the account transitions gracefully to `FREE` without deleting manually tracked portfolio records or watchlists (excess items above Free limits enter read-only preservation until trimmed or re-subscribed).
+- **Refunds**: Governed by `SubscriptionGatewayAdapter.issueRefund(gatewayPaymentId, amountInr, reason)` and published pre-checkout on `Legal & Disclosures`.

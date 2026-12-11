@@ -1,0 +1,380 @@
+/**
+ * @fileoverview Validated environment configuration and secret redaction utilities.
+ * All credentials remain server-side; missing optional Phase 2+ secrets are reported
+ * honestly as unconfigured rather than mocked as active.
+ */
+
+import crypto from 'node:crypto';
+
+export type RuntimeEnvironment = 'development' | 'test' | 'production';
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+export type DataFeedMode = 'LIVE' | 'DELAYED' | 'HISTORICAL' | 'MOCK';
+
+export interface AppEnvConfig {
+  nodeEnv: RuntimeEnvironment;
+  port: number;
+  appUrl: string;
+  appOrigin: string;
+  corsAllowedOrigins: string[];
+  logLevel: LogLevel;
+  gemini: {
+    configured: boolean;
+    apiKey: string | null;
+    defaultModel: string;
+  };
+  database: {
+    configured: boolean;
+    url: string | null;
+    poolMax: number;
+    sslMode: string;
+  };
+  redis: {
+    configured: boolean;
+    url: string | null;
+  };
+  auth: {
+    configured: boolean;
+    jwtAccessSecret: string | null;
+    jwtRefreshSecret: string | null;
+    effectiveAccessSecret: string;
+    effectiveRefreshSecret: string;
+    accessTtlSeconds: number;
+    refreshTtlSeconds: number;
+    cookieDomain: string | null;
+  };
+  email: {
+    provider: string;
+    configured: boolean;
+    from: string | null;
+    smtpHost: string | null;
+    smtpPort: number;
+    smtpUser: string | null;
+    smtpPass: string | null;
+  };
+  marketData: {
+    activeProviderId: string;
+    allowedModes: DataFeedMode[];
+    explicitFeedMode: DataFeedMode | null;
+    cacheTtlSeconds: number;
+    timeoutMs: number;
+    rateLimitPerMinute: number;
+    freshThresholdSeconds: number;
+    staleThresholdSeconds: number;
+    allowMockEndpoints: boolean;
+    baseUrlOverride: string | null;
+    apiKey: string | null;
+    apiSecret: string | null;
+    nseHolidaysRaw: string | null;
+    bseHolidaysRaw: string | null;
+    specialSessionsRaw: string | null;
+    credentialsConfigured: {
+      kite: boolean;
+      kiteAccessToken: boolean;
+      upstox: boolean;
+      upstoxAccessToken: boolean;
+      twelveData: boolean;
+      genericVendor: boolean;
+    };
+    providerCredentials: {
+      kiteApiKey: string | null;
+      kiteApiSecret: string | null;
+      kiteAccessToken: string | null;
+      upstoxApiKey: string | null;
+      upstoxApiSecret: string | null;
+      upstoxAccessToken: string | null;
+      twelveDataApiKey: string | null;
+    };
+  };
+  rateLimit: {
+    windowMs: number;
+    maxRequests: number;
+  };
+  subscription: {
+    currency: 'INR';
+    paidMonthlyPriceInr: number | null;
+    paidAnnualPriceInr: number | null;
+    limits: {
+      freeMaxWatchlists: number;
+      freeMaxSymbolsPerWatchlist: number;
+      freeMaxAlerts: number;
+      paidMaxWatchlists: number;
+      paidMaxSymbolsPerWatchlist: number;
+      paidMaxAlerts: number;
+    };
+    paymentGatewayProvider: string;
+    paymentGatewayConfigured: boolean;
+  };
+}
+
+const VALID_MODES = new Set<DataFeedMode>(['LIVE', 'DELAYED', 'HISTORICAL', 'MOCK']);
+
+function parsePositiveInt(raw: string | undefined, fallback: number, min = 1, max = 1_000_000): number {
+  if (!raw || raw.trim() === '') return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+    throw new Error(`Invalid numeric environment value "${raw}" (expected integer between ${min} and ${max}).`);
+  }
+  return parsed;
+}
+
+function parseOptionalPositiveNumber(raw: string | undefined): number | null {
+  if (!raw || raw.trim() === '') return null;
+  const parsed = Number(raw.trim());
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error(`Invalid optional numeric environment value "${raw}".`);
+  }
+  return parsed;
+}
+
+function normalizeOptionalSecret(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (
+    trimmed === '' ||
+    trimmed === 'MY_GEMINI_API_KEY' ||
+    trimmed === 'MY_APP_URL' ||
+    trimmed.startsWith('REPLACE_WITH_')
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+function parseRuntimeEnv(raw: string | undefined): RuntimeEnvironment {
+  if (raw === 'production' || raw === 'test' || raw === 'development') return raw;
+  return 'development';
+}
+
+function parseLogLevel(raw: string | undefined): LogLevel {
+  if (raw === 'debug' || raw === 'info' || raw === 'warn' || raw === 'error') return raw;
+  return 'info';
+}
+
+function parseAllowedModes(raw: string | undefined): DataFeedMode[] {
+  if (!raw || raw.trim() === '') return ['MOCK', 'HISTORICAL'];
+  const items = raw
+    .split(',')
+    .map((s) => s.trim().toUpperCase())
+    .filter(Boolean);
+
+  if (items.length === 0) return ['MOCK', 'HISTORICAL'];
+
+  const modes: DataFeedMode[] = [];
+  for (const item of items) {
+    if (!VALID_MODES.has(item as DataFeedMode)) {
+      throw new Error(`Unsupported MARKET_DATA_ALLOWED_MODES entry: "${item}".`);
+    }
+    modes.push(item as DataFeedMode);
+  }
+  return modes;
+}
+
+export function loadEnvConfig(source: Record<string, string | undefined> = process.env): AppEnvConfig {
+  const nodeEnv = parseRuntimeEnv(source.NODE_ENV);
+  const port = parsePositiveInt(source.PORT, 3000, 1, 65535);
+  const appUrl = normalizeOptionalSecret(source.APP_URL) ?? `http://localhost:${port}`;
+  const appOrigin = normalizeOptionalSecret(source.APP_ORIGIN) ?? appUrl;
+  const corsRaw = source.CORS_ALLOWED_ORIGINS ?? appOrigin;
+  const corsAllowedOrigins = corsRaw
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+  const geminiApiKey = normalizeOptionalSecret(source.GEMINI_API_KEY);
+  const databaseUrl = normalizeOptionalSecret(source.DATABASE_URL);
+  const redisUrl = normalizeOptionalSecret(source.REDIS_URL);
+  const jwtAccessSecret = normalizeOptionalSecret(source.JWT_ACCESS_SECRET);
+  const jwtRefreshSecret = normalizeOptionalSecret(source.JWT_REFRESH_SECRET);
+  const effectiveAccessSecret = jwtAccessSecret ?? crypto.randomBytes(32).toString('hex');
+  const effectiveRefreshSecret = jwtRefreshSecret ?? crypto.randomBytes(32).toString('hex');
+
+  const emailProvider = source.EMAIL_PROVIDER?.trim().toLowerCase() || 'unconfigured';
+  const smtpHost = normalizeOptionalSecret(source.SMTP_HOST);
+  const smtpUser = normalizeOptionalSecret(source.SMTP_USER);
+  const smtpPass = normalizeOptionalSecret(source.SMTP_PASS);
+  const emailFrom = normalizeOptionalSecret(source.EMAIL_FROM);
+  const emailConfigured = Boolean(
+    emailProvider !== 'unconfigured' && smtpHost && smtpUser && smtpPass && emailFrom,
+  );
+
+  const kiteApiKey = normalizeOptionalSecret(source.KITE_API_KEY);
+  const kiteApiSecret = normalizeOptionalSecret(source.KITE_API_SECRET);
+  const kiteAccessToken = normalizeOptionalSecret(source.KITE_ACCESS_TOKEN);
+  const kiteConfigured = Boolean(kiteApiKey && kiteApiSecret);
+
+  const upstoxApiKey = normalizeOptionalSecret(source.UPSTOX_API_KEY);
+  const upstoxApiSecret = normalizeOptionalSecret(source.UPSTOX_API_SECRET);
+  const upstoxAccessToken = normalizeOptionalSecret(source.UPSTOX_ACCESS_TOKEN);
+  const upstoxConfigured = Boolean(upstoxApiKey && upstoxApiSecret);
+
+  const twelveDataApiKey = normalizeOptionalSecret(source.TWELVEDATA_API_KEY);
+  const twelveDataConfigured = Boolean(twelveDataApiKey);
+  const genericVendorApiKey = normalizeOptionalSecret(source.MARKET_DATA_API_KEY);
+  const genericVendorApiSecret = normalizeOptionalSecret(source.MARKET_DATA_API_SECRET);
+  const marketDataBaseUrl = normalizeOptionalSecret(source.MARKET_DATA_BASE_URL);
+  if (marketDataBaseUrl) {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(marketDataBaseUrl);
+    } catch {
+      throw new Error('MARKET_DATA_BASE_URL must be a valid http or https URL.');
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      throw new Error('MARKET_DATA_BASE_URL must use http:// or https:// protocol.');
+    }
+  }
+
+  const explicitFeedModeRaw = normalizeOptionalSecret(source.MARKET_DATA_FEED_MODE)?.toUpperCase() ?? null;
+  if (explicitFeedModeRaw && !VALID_MODES.has(explicitFeedModeRaw as DataFeedMode)) {
+    throw new Error(`Unsupported MARKET_DATA_FEED_MODE: "${explicitFeedModeRaw}".`);
+  }
+
+  const razorpayConfigured = Boolean(
+    normalizeOptionalSecret(source.RAZORPAY_KEY_ID) &&
+      normalizeOptionalSecret(source.RAZORPAY_KEY_SECRET) &&
+      normalizeOptionalSecret(source.RAZORPAY_WEBHOOK_SECRET),
+  );
+
+  return {
+    nodeEnv,
+    port,
+    appUrl,
+    appOrigin,
+    corsAllowedOrigins,
+    logLevel: parseLogLevel(source.LOG_LEVEL),
+    gemini: {
+      configured: Boolean(geminiApiKey),
+      apiKey: geminiApiKey,
+      defaultModel: source.GEMINI_MODEL_DEFAULT?.trim() || 'gemini-2.5-flash',
+    },
+    database: {
+      configured: Boolean(databaseUrl),
+      url: databaseUrl,
+      poolMax: parsePositiveInt(source.DB_POOL_MAX, 10, 1, 100),
+      sslMode: source.DB_SSL_MODE?.trim() || 'prefer',
+    },
+    redis: {
+      configured: Boolean(redisUrl),
+      url: redisUrl,
+    },
+    auth: {
+      configured: Boolean(jwtAccessSecret && jwtRefreshSecret),
+      jwtAccessSecret,
+      jwtRefreshSecret,
+      effectiveAccessSecret,
+      effectiveRefreshSecret,
+      accessTtlSeconds: parsePositiveInt(source.JWT_ACCESS_TTL_SECONDS, 900, 60, 86400),
+      refreshTtlSeconds: parsePositiveInt(source.JWT_REFRESH_TTL_SECONDS, 604800, 300, 2_592_000),
+      cookieDomain: normalizeOptionalSecret(source.AUTH_COOKIE_DOMAIN),
+    },
+    email: {
+      provider: emailProvider,
+      configured: emailConfigured,
+      from: emailFrom,
+      smtpHost,
+      smtpPort: parsePositiveInt(source.SMTP_PORT, 587, 1, 65535),
+      smtpUser,
+      smtpPass,
+    },
+    marketData: {
+      activeProviderId:
+        source.MARKET_DATA_PROVIDER?.trim() ||
+        source.MARKET_DATA_ACTIVE_PROVIDER?.trim() ||
+        'mock-deterministic',
+      allowedModes: parseAllowedModes(source.MARKET_DATA_ALLOWED_MODES),
+      explicitFeedMode: (explicitFeedModeRaw as DataFeedMode | null) ?? null,
+      cacheTtlSeconds: parsePositiveInt(
+        source.MARKET_DATA_CACHE_TTL ?? source.MARKET_DATA_CACHE_TTL_SECONDS,
+        60,
+        1,
+        86400,
+      ),
+      timeoutMs: parsePositiveInt(source.MARKET_DATA_TIMEOUT_MS, 8000, 500, 60_000),
+      rateLimitPerMinute: parsePositiveInt(source.MARKET_DATA_RATE_LIMIT, 55, 1, 10_000),
+      freshThresholdSeconds: parsePositiveInt(source.MARKET_DATA_FRESH_THRESHOLD_SECONDS, 60, 5, 86400),
+      staleThresholdSeconds: parsePositiveInt(source.MARKET_DATA_STALE_THRESHOLD_SECONDS, 1800, 30, 604_800),
+      allowMockEndpoints: source.MARKET_DATA_ALLOW_MOCK_ENDPOINTS === 'true',
+      baseUrlOverride: marketDataBaseUrl,
+      apiKey: genericVendorApiKey,
+      apiSecret: genericVendorApiSecret,
+      nseHolidaysRaw: normalizeOptionalSecret(source.MARKET_DATA_NSE_HOLIDAYS),
+      bseHolidaysRaw: normalizeOptionalSecret(source.MARKET_DATA_BSE_HOLIDAYS),
+      specialSessionsRaw: normalizeOptionalSecret(source.MARKET_DATA_SPECIAL_SESSIONS),
+      credentialsConfigured: {
+        kite: kiteConfigured,
+        kiteAccessToken: Boolean(kiteApiKey && kiteAccessToken),
+        upstox: upstoxConfigured,
+        upstoxAccessToken: Boolean(upstoxAccessToken),
+        twelveData: twelveDataConfigured || Boolean(genericVendorApiKey && (source.MARKET_DATA_PROVIDER?.trim() === 'twelvedata-delayed' || source.MARKET_DATA_ACTIVE_PROVIDER?.trim() === 'twelvedata-delayed')),
+        genericVendor: Boolean(genericVendorApiKey),
+      },
+      providerCredentials: {
+        kiteApiKey,
+        kiteApiSecret,
+        kiteAccessToken,
+        upstoxApiKey,
+        upstoxApiSecret,
+        upstoxAccessToken,
+        twelveDataApiKey,
+      },
+    },
+    rateLimit: {
+      windowMs: parsePositiveInt(source.RATE_LIMIT_WINDOW_MS, 60_000, 1000, 3_600_000),
+      maxRequests: parsePositiveInt(source.RATE_LIMIT_MAX_REQUESTS, 120, 1, 100_000),
+    },
+    subscription: {
+      currency: 'INR',
+      paidMonthlyPriceInr: parseOptionalPositiveNumber(source.SUBSCRIPTION_PAID_MONTHLY_INR),
+      paidAnnualPriceInr: parseOptionalPositiveNumber(source.SUBSCRIPTION_PAID_ANNUAL_INR),
+      limits: {
+        freeMaxWatchlists: parsePositiveInt(source.SUBSCRIPTION_FREE_MAX_WATCHLISTS, 2, 1, 100),
+        freeMaxSymbolsPerWatchlist: parsePositiveInt(
+          source.SUBSCRIPTION_FREE_MAX_SYMBOLS_PER_WATCHLIST,
+          10,
+          1,
+          500,
+        ),
+        freeMaxAlerts: parsePositiveInt(source.SUBSCRIPTION_FREE_MAX_ALERTS, 3, 1, 100),
+        paidMaxWatchlists: parsePositiveInt(source.SUBSCRIPTION_PAID_MAX_WATCHLISTS, 25, 1, 500),
+        paidMaxSymbolsPerWatchlist: parsePositiveInt(
+          source.SUBSCRIPTION_PAID_MAX_SYMBOLS_PER_WATCHLIST,
+          100,
+          1,
+          2000,
+        ),
+        paidMaxAlerts: parsePositiveInt(source.SUBSCRIPTION_PAID_MAX_ALERTS, 100, 1, 2000),
+      },
+      paymentGatewayProvider: source.PAYMENT_GATEWAY_PROVIDER?.trim() || 'unconfigured',
+      paymentGatewayConfigured: razorpayConfigured,
+    },
+  };
+}
+
+/**
+ * Returns a safe, public-ready diagnostic summary with all secret material stripped.
+ */
+export function getSafeConfigSummary(config: AppEnvConfig) {
+  return {
+    nodeEnv: config.nodeEnv,
+    port: config.port,
+    services: {
+      geminiAi: { configured: config.gemini.configured, defaultModel: config.gemini.defaultModel },
+      postgresql: { configured: config.database.configured },
+      redisCache: { configured: config.redis.configured, fallback: 'in-memory-ttl' },
+      authentication: { configured: config.auth.configured },
+      emailDelivery: { provider: config.email.provider, configured: config.email.configured },
+      subscriptionBilling: {
+        provider: config.subscription.paymentGatewayProvider,
+        configured: config.subscription.paymentGatewayConfigured,
+      },
+    },
+    marketData: {
+      activeProviderId: config.marketData.activeProviderId,
+      allowedModes: config.marketData.allowedModes,
+      cacheTtlSeconds: config.marketData.cacheTtlSeconds,
+      timeoutMs: config.marketData.timeoutMs,
+      rateLimitPerMinute: config.marketData.rateLimitPerMinute,
+      brokerAdaptersConfigured: config.marketData.credentialsConfigured,
+    },
+  };
+}
