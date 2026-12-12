@@ -11,9 +11,12 @@ import { createDatabasePool, type DatabaseConnection } from './db/client';
 import { PostgresRepository } from './db/postgres.repository';
 import type { PersistenceRepository } from './db/repository.types';
 import { UnconfiguredRepository } from './db/unconfigured.repository';
-import { errorHandlerMiddleware, HttpApiError } from './middleware/errorHandler';
-import { createRateLimiterMiddleware } from './middleware/rateLimiter';
-import { requestLoggerMiddleware } from './middleware/requestLogger';
+import { createErrorHandlerMiddleware, HttpApiError } from './middleware/errorHandler';
+import {
+  buildPolicyRateLimiters,
+  RateLimitTelemetryRecorder,
+} from './middleware/rateLimiter';
+import { createRequestLoggerMiddleware } from './middleware/requestLogger';
 import { securityHeadersMiddleware } from './middleware/securityHeaders';
 import type { MarketDataCacheService } from './providers/market_data/cache.service';
 import { createMarketDataSubsystem } from './providers/market_data/provider.factory';
@@ -27,11 +30,20 @@ import { createApiV1Router } from './routes';
 import { type RequestWithRawBody } from './routes/notifications.routes';
 import { AiIntelligenceService } from './services/ai/ai.service';
 import type { AiProvider, NewsProvider } from './services/ai/ai.types';
+import { DistributedCacheService } from './services/cache/cache.service';
+import type { RedisClientLike } from './services/cache/redis-cache.adapter';
+import { ComplianceService } from './services/compliance/compliance.service';
 import { createEmailService } from './services/email/email.service';
 import type { EmailServiceContract } from './services/email/email.types';
 import type { MarketDataService } from './services/market_data/marketData.service';
 import type { VerificationChallengeHookPayload } from './services/notifications/consent.service';
 import { NotificationService } from './services/notifications/notification.service';
+import { MetricsCollector } from './services/observability/metrics.service';
+import type { PaymentFetchImpl } from './services/payments/adapters/razorpay.adapter';
+import type { PaymentGatewayAdapter } from './services/payments/payment.interface';
+import { PaymentGatewayRegistry } from './services/payments/payment.registry';
+import { PaymentService } from './services/payments/payment.service';
+import { PaymentWebhookService } from './services/payments/payment.webhook.service';
 import { PortfolioIntelligenceService } from './services/portfolio/portfolio.intelligence.service';
 import { ReportService } from './services/reports/report.service';
 import { RiskAnalysisService } from './services/risk/risk.service';
@@ -49,11 +61,17 @@ export interface BackendDependencies {
   newsProvider?: NewsProvider;
   whatsAppProvider?: WhatsAppProvider;
   onVerificationCodeIssued?: (payload: VerificationChallengeHookPayload) => void;
+  redisClientFactory?: (url: string) => RedisClientLike;
+  paymentFetchImpl?: PaymentFetchImpl;
+  extraPaymentAdapters?: PaymentGatewayAdapter[];
 }
 
 export interface BackendContext {
   app: express.Express;
   env: AppEnvConfig;
+  distributedCache: DistributedCacheService;
+  rateLimitTelemetry: RateLimitTelemetryRecorder;
+  metricsCollector: MetricsCollector;
   marketRegistry: MarketDataProviderRegistry;
   marketCache: MarketDataCacheService;
   marketService: MarketDataService;
@@ -63,9 +81,14 @@ export interface BackendContext {
   portfolioIntelligenceService: PortfolioIntelligenceService;
   reportService: ReportService;
   notificationService: NotificationService;
+  paymentRegistry: PaymentGatewayRegistry;
+  paymentService: PaymentService;
+  webhookService: PaymentWebhookService;
+  complianceService: ComplianceService;
   repository: PersistenceRepository;
   authService: AuthService;
   dbConnection: DatabaseConnection | null;
+  shutdown: () => Promise<void>;
 }
 
 export function createBackendApp(
@@ -73,10 +96,22 @@ export function createBackendApp(
   deps: BackendDependencies = {},
 ): BackendContext {
   const env = envOverrides ?? loadEnvConfig();
+  const distributedCache = new DistributedCacheService(env, {
+    redisClientFactory: deps.redisClientFactory,
+  });
+  const rateLimitTelemetry = new RateLimitTelemetryRecorder();
+  const metricsCollector = new MetricsCollector();
+  const policyLimiters = buildPolicyRateLimiters(
+    env.rateLimit,
+    distributedCache,
+    rateLimitTelemetry,
+  );
+
   const { registry: marketRegistry, cache: marketCache, service: marketService } =
     createMarketDataSubsystem(env, {
       extraProviders: deps.extraMarketProviders,
       registryDeps: deps.marketRegistryDeps,
+      distributedCache,
     });
   const screenerService = new ScreenerService(env, marketService, deps.fundamentalProvider);
 
@@ -116,11 +151,24 @@ export function createBackendApp(
   );
   reportService.setNotificationBridge(notificationService);
 
+  const complianceService = new ComplianceService(env, repository);
+  const paymentRegistry = new PaymentGatewayRegistry(env, {
+    fetchImpl: deps.paymentFetchImpl,
+    extraAdapters: deps.extraPaymentAdapters,
+  });
+  const paymentService = new PaymentService(
+    env,
+    repository,
+    paymentRegistry,
+    complianceService,
+  );
+  const webhookService = new PaymentWebhookService(repository, paymentRegistry, paymentService);
+
   const app = express();
 
   app.set('trust proxy', 1);
   app.use(securityHeadersMiddleware);
-  app.use(requestLoggerMiddleware);
+  app.use(createRequestLoggerMiddleware(metricsCollector));
   app.use(cookieParser());
   app.use(
     express.json({
@@ -145,7 +193,10 @@ export function createBackendApp(
       res.setHeader('Vary', 'Origin');
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Requested-With');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type,Authorization,X-Requested-With,X-Razorpay-Signature,X-Razorpay-Event-Id,x-webhook-signature,x-webhook-timestamp',
+    );
     if (req.method === 'OPTIONS') {
       res.status(204).end();
       return;
@@ -153,7 +204,22 @@ export function createBackendApp(
     next();
   });
 
-  app.use(SECURITY_CONSTANTS.API_PREFIX, createRateLimiterMiddleware(env.rateLimit));
+  app.use(SECURITY_CONSTANTS.API_PREFIX, (req, res, next) => {
+    if (
+      req.path.startsWith('/webhooks/') ||
+      req.path === '/auth/login' ||
+      req.path === '/auth/register' ||
+      req.path === '/auth/refresh' ||
+      req.path === '/auth/forgot-password' ||
+      req.path === '/auth/reset-password' ||
+      req.path === '/auth/verify-email'
+    ) {
+      next();
+      return;
+    }
+    void policyLimiters.default(req, res, next);
+  });
+
   app.use(
     SECURITY_CONSTANTS.API_PREFIX,
     createApiV1Router(env, marketRegistry, {
@@ -168,13 +234,32 @@ export function createBackendApp(
       reportService,
       notificationService,
       marketCache,
+      distributedCache,
+      rateLimitTelemetry,
+      metricsCollector,
+      paymentRegistry,
+      paymentService,
+      webhookService,
+      complianceService,
+      policyLimiters,
     }),
   );
-  app.use(errorHandlerMiddleware);
+  app.use(createErrorHandlerMiddleware(metricsCollector));
+
+  const shutdown = async () => {
+    reportService.stopScheduler();
+    await distributedCache.shutdown();
+    if (dbConnection?.pool) {
+      await dbConnection.pool.end().catch(() => undefined);
+    }
+  };
 
   return {
     app,
     env,
+    distributedCache,
+    rateLimitTelemetry,
+    metricsCollector,
     marketRegistry,
     marketCache,
     marketService,
@@ -184,8 +269,13 @@ export function createBackendApp(
     portfolioIntelligenceService,
     reportService,
     notificationService,
+    paymentRegistry,
+    paymentService,
+    webhookService,
+    complianceService,
     repository,
     authService,
     dbConnection,
+    shutdown,
   };
 }

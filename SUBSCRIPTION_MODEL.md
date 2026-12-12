@@ -5,7 +5,7 @@
 1. **Zero Hardcoded Pricing**: Subscription prices are never hardcoded in TypeScript source files or React components. Monthly and annual INR prices are injected via environment variables (`SUBSCRIPTION_PAID_MONTHLY_INR`, `SUBSCRIPTION_PAID_ANNUAL_INR`). When unconfigured, the API returns `null` and `pricingConfigured: false`, and the UI renders `"Configured prior to launch"`.
 2. **Strict Separation from Investment Capital**: Subscription fees pay strictly for TradeSmart AI software intelligence features (`purpose: 'PLATFORM_SUBSCRIPTION_FEE'`, `billingCategory: 'SAAS_INTELLIGENCE_SUBSCRIPTION'`).
 3. **Never Paywall Safety & Legal Disclosures**: `EntitlementService.hasFeatureAccess(tier, 'essentialRiskDisclosures')` unconditionally returns `true` across all tiers.
-4. **Honest Gateway Boundary**: `UnconfiguredPaymentGatewayAdapter` throws `SubscriptionGatewayError('PAYMENT_GATEWAY_NOT_CONFIGURED')` until a real subscription payment gateway (such as Razorpay Subscriptions) is configured with server-side credentials.
+4. **Honest Gateway Boundary**: `UnconfiguredSubscriptionPaymentAdapter` and `UnconfiguredPaymentGatewayAdapter` throw `SubscriptionGatewayError('PAYMENT_GATEWAY_NOT_CONFIGURED')` (HTTP `503`) until Razorpay or Cashfree server-side credentials and `SUBSCRIPTION_PAID_MONTHLY_INR` / `SUBSCRIPTION_PAID_ANNUAL_INR` are configured.
 
 ---
 
@@ -148,3 +148,17 @@ A **Paid subscription** unlocks higher historical report retention, deep report 
 | **In-App Informational Notifications** | Included | Included | User-controlled preferences (`inAppEnabled`) |
 | **WhatsApp Intelligence Alerts & Digests** | Locked (`403 SUBSCRIPTION_TIER_REQUIRED`) | Eligible **only after explicit OTP + opt-in consent** | Paid status NEVER sets `whatsappEnabled = true`; requires verified phone + explicit consent + `APPROVED` template |
 | **Risk Disclosures & Opt-Out (`STOP`)** | Always Free | Always Free | Unconditional opt-out & phone deletion supported via API & inbound WhatsApp `STOP` |
+
+---
+
+## 11. Subscription Checkout, Webhooks, Invoices & Compliance Gate (Phase 12)
+
+- **Gateway Selection**: Configured via `PAYMENT_PROVIDER` / `PAYMENT_GATEWAY_PROVIDER` (`unconfigured | razorpay | cashfree`). Never accepts client-supplied prices or custody/wallet fields (`400 NON_CUSTODIAL_POLICY_VIOLATION`).
+- **Checkout & Verification**:
+  - `POST /api/v1/subscription/checkout`: Creates idempotent server-priced order for `PAID_MONTHLY` or `PAID_ANNUAL` (requires `billingConsentAccepted: true` when compliance gate applies; blocked with `403 COMPLIANCE_GATE_BLOCKED` when `COMPLIANCE_GATE_ENABLED=true` and pre-launch compliance flags are incomplete).
+  - `POST /api/v1/subscription/verify`: Verifies HMAC-SHA256 provider signature/order settlement, activates/extends `PAID` tier, and generates a `TS-INV-...` invoice (`GET /api/v1/subscription/payments`, `GET /api/v1/subscription/invoices`).
+  - `POST /api/v1/subscription/cancel`: Disables `autoRenew` (`CANCELLED`) while preserving Paid access until `expiresAt`.
+- **Webhooks & Admin Refunds**:
+  - `POST /api/v1/webhooks/payments/:provider`: Validates timing-safe HMAC signatures over raw request bytes, deduplicates `payment_webhook_events`, and reconciles captures, failures, and refunds.
+  - `POST /api/v1/admin/payments/:paymentId/refund` (`ADMIN` only): Processes full/partial refunds via the active gateway adapter, writes `payment_refunds` + `audit_logs`, and downgrades full refunds to `FREE`.
+

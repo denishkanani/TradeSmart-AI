@@ -1,19 +1,28 @@
 /**
- * @fileoverview Authenticated user profile and active refresh session management routes.
- * Prevents role/tier self-escalation and isolates session revocation strictly to the owning user.
+ * @fileoverview Authenticated user profile, active session management, and DPDP privacy/erasure routes.
+ * Prevents role/tier self-escalation and isolates session revocation, consents, export, and deletion strictly to the owning user.
  */
 
 import { Router } from 'express';
-import { toSafeUserProfile, type AuthService } from '../auth/auth.service';
+import type { AuthService } from '../auth/auth.service';
+import { toSafeUserProfile } from '../auth/auth.service';
+import type { AppEnvConfig } from '../config/env';
+import { clearRefreshTokenCookie } from '../auth/cookies';
 import type { PersistenceRepository } from '../db/repository.types';
 import { createAuthGuard, type AuthenticatedRequest } from '../middleware/authGuard';
 import { HttpApiError } from '../middleware/errorHandler';
 import { createSuccessResponse } from '../schemas/common.schema';
+import { accountDeleteSchema, privacyConsentsUpdateSchema } from '../schemas/payment.schema';
 import { parseProfilePatchBody } from '../schemas/phase4.schema';
+import type { ComplianceService } from '../services/compliance/compliance.service';
 
 export function createUserRouter(
   authService: AuthService,
   repository: PersistenceRepository,
+  options: {
+    complianceService?: ComplianceService;
+    env?: AppEnvConfig;
+  } = {},
 ): Router {
   const router = Router();
   const authGuard = createAuthGuard(authService);
@@ -87,7 +96,11 @@ export function createUserRouter(
           new Date().toISOString(),
         );
         if (!revoked) {
-          throw new HttpApiError(404, 'SESSION_NOT_FOUND', 'Active session not found for this account.');
+          throw new HttpApiError(
+            404,
+            'SESSION_NOT_FOUND',
+            'Active session not found for this account.',
+          );
         }
 
         await repository.createAuditLog({
@@ -106,6 +119,65 @@ export function createUserRouter(
       }
     },
   );
+
+  if (options.complianceService) {
+    router.get('/users/me/consents', authGuard, async (req: AuthenticatedRequest, res, next) => {
+      try {
+        const consents = await options.complianceService!.getUserPrivacyConsents(
+          req.auth!.userId,
+        );
+        res.status(200).json(createSuccessResponse({ consents }));
+      } catch (error) {
+        next(error);
+      }
+    });
+
+    router.put('/users/me/consents', authGuard, async (req: AuthenticatedRequest, res, next) => {
+      try {
+        const parsed = privacyConsentsUpdateSchema.parse(req.body);
+        const updated = await options.complianceService!.updateUserPrivacyConsents({
+          userId: req.auth!.userId,
+          consents: parsed.consents,
+          ipAddress: req.ip || 'unknown',
+          userAgent:
+            typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
+        });
+        const catalog = await options.complianceService!.getUserPrivacyConsents(req.auth!.userId);
+        res.status(200).json(createSuccessResponse({ updated, consents: catalog }));
+      } catch (error) {
+        next(error);
+      }
+    });
+
+    router.get('/users/me/export', authGuard, async (req: AuthenticatedRequest, res, next) => {
+      try {
+        const exportBundle = await options.complianceService!.exportUserPersonalData(
+          req.auth!.userId,
+          req.ip || 'unknown',
+        );
+        res.status(200).json(createSuccessResponse({ exportBundle }));
+      } catch (error) {
+        next(error);
+      }
+    });
+
+    router.delete('/users/me', authGuard, async (req: AuthenticatedRequest, res, next) => {
+      try {
+        const parsed = accountDeleteSchema.parse(req.body);
+        const result = await options.complianceService!.deleteUserAccount({
+          userId: req.auth!.userId,
+          ipAddress: req.ip || 'unknown',
+          reason: parsed.reason,
+        });
+        if (options.env) {
+          clearRefreshTokenCookie(req, res, options.env);
+        }
+        res.status(200).json(createSuccessResponse(result));
+      } catch (error) {
+        next(error);
+      }
+    });
+  }
 
   return router;
 }

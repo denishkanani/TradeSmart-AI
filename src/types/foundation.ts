@@ -85,6 +85,12 @@ export interface SubscriptionCatalogResponse {
   currency: 'INR';
   paymentGatewayConfigured: boolean;
   paymentGatewayProvider: string;
+  pricingConfigured?: boolean;
+  complianceGate?: {
+    gateEnabled: boolean;
+    checkoutAllowed: boolean;
+    missingVerifications: string[];
+  } | null;
   custodyPolicy: string;
   plans: SubscriptionPlanDto[];
 }
@@ -2248,4 +2254,220 @@ export interface WhatsAppStatusSummaryDto {
     rejectedOrDisabled: number;
   };
 }
+
+// Phase 12 — Subscription Payments, Redis Diagnostics, Compliance Gate, DPDP & Admin Monitoring DTOs
+export type ComponentHealthStateDto = 'Operational' | 'Degraded' | 'Unconfigured' | 'Unavailable';
+
+export interface SubscriptionCheckoutSessionDto {
+  paymentRecordId: string;
+  providerId: string;
+  gatewayOrderId: string;
+  amountInr: number;
+  amountPaise: number;
+  currency: 'INR';
+  billingCycle: 'MONTHLY' | 'ANNUAL';
+  purpose: 'PLATFORM_SUBSCRIPTION_FEE';
+  checkoutMode: 'RAZORPAY_ORDER' | 'CASHFREE_SESSION' | 'REDIRECT_CHECKOUT';
+  publicKey: string | null;
+  checkoutUrl: string | null;
+  paymentSessionId: string | null;
+  idempotencyKey: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface SubscriptionPaymentRecordDto {
+  id: string;
+  userId: string;
+  tier: SubscriptionTier;
+  billingCycle: 'NONE' | 'MONTHLY' | 'ANNUAL';
+  amountInr: string;
+  amountPaise: number;
+  currency: 'INR';
+  purpose: 'PLATFORM_SUBSCRIPTION_FEE';
+  status: 'CREATED' | 'AUTHORIZED' | 'CAPTURED' | 'FAILED' | 'REFUNDED';
+  gatewayProvider: string;
+  gatewayOrderId: string | null;
+  gatewayPaymentId: string | null;
+  failureReason: string | null;
+  paidAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SubscriptionInvoiceRecordDto {
+  id: string;
+  userId: string;
+  paymentId: string;
+  invoiceNumber: string;
+  billingCycle: 'NONE' | 'MONTHLY' | 'ANNUAL';
+  amountInr: string;
+  amountPaise: number;
+  currency: 'INR';
+  status: 'ISSUED' | 'PAID' | 'REFUNDED' | 'VOID';
+  periodStart: string;
+  periodEnd: string;
+  issuedAt: string;
+}
+
+export interface PaymentRefundRecordDto {
+  id: string;
+  paymentId: string;
+  userId: string;
+  gatewayProvider: string;
+  gatewayRefundId: string | null;
+  amountInr: string;
+  amountPaise: number;
+  currency: 'INR';
+  status: 'INITIATED' | 'PROCESSED' | 'FAILED';
+  reason: string;
+  initiatedByUserId: string;
+  processedAt: string | null;
+  createdAt: string;
+}
+
+export interface PaymentWebhookEventRecordDto {
+  id: string;
+  gatewayProvider: string;
+  eventId: string;
+  eventType: string;
+  gatewayOrderId: string | null;
+  gatewayPaymentId: string | null;
+  signatureVerified: boolean;
+  processingStatus: 'RECEIVED' | 'PROCESSED' | 'DUPLICATE_IGNORED' | 'FAILED';
+  errorMessage: string | null;
+  receivedAt: string;
+  processedAt: string | null;
+}
+
+export type PrivacyConsentTypeDto =
+  | 'TERMS_OF_SERVICE'
+  | 'PRIVACY_POLICY'
+  | 'SUBSCRIPTION_BILLING_TERMS'
+  | 'MARKET_INTELLIGENCE_DISCLAIMER'
+  | 'WHATSAPP_ALERTS';
+
+export interface PrivacyConsentCatalogItemDto {
+  consentType: PrivacyConsentTypeDto;
+  title: string;
+  description: string;
+  requiredForPaidCheckout: boolean;
+  policyVersion: string;
+  granted: boolean;
+  grantedAt: string | null;
+  withdrawnAt: string | null;
+}
+
+export interface ComplianceReadinessReportDto {
+  checkedAt: string;
+  gateEnabled: boolean;
+  status: ComponentHealthStateDto;
+  launchReady: boolean;
+  checks: {
+    legalReviewCompleted: boolean;
+    marketDataLicenseVerified: boolean;
+    applicableRegistrationVerified: boolean;
+    paymentGatewayConfigured: boolean;
+    pricingConfigured: boolean;
+    grievanceOfficerConfigured: boolean;
+  };
+  blockedFeatures: string[];
+  missingVerifications: string[];
+  dataRetentionDays: number;
+  grievanceOfficer: {
+    configured: boolean;
+    name: string | null;
+    email: string | null;
+    phone: string | null;
+    address: string | null;
+  };
+  regulatoryBoundaries: {
+    nonCustodialModel: string;
+    sebiStatusNote: string;
+    marketDataLicensingNote: string;
+    rbiPaymentsNote: string;
+    dpdpPrivacyNote: string;
+  };
+}
+
+export interface AdminMonitoringOverviewDto {
+  redis: {
+    health: {
+      status: ComponentHealthStateDto;
+      backend: 'redis' | 'in-memory-ttl';
+      configured: boolean;
+      connected: boolean;
+      latencyMs: number | null;
+      message: string;
+    } | null;
+    diagnostics: {
+      backend: 'redis' | 'in-memory-ttl';
+      status: ComponentHealthStateDto;
+      distributed: boolean;
+      redisConfigured: boolean;
+      redisConnected: boolean;
+      keyPrefix: string;
+      defaultTtlSeconds: number;
+      entriesCount: number;
+      hits: number;
+      misses: number;
+      fallbackCount: number;
+      invalidations: number;
+      inFlightCoalesced: number;
+      lastError: string | null;
+      limitationNote: string;
+    } | null;
+  };
+  rateLimiting: {
+    totalAllowed: number;
+    totalBlocked: number;
+    blockedByPolicy: Record<string, number>;
+    recentBlockedEvents: Array<{
+      timestamp: string;
+      policy: string;
+      keyScope: string;
+      clientKey: string;
+      path: string;
+      method: string;
+      limit: number;
+      distributed: boolean;
+    }>;
+  } | null;
+  paymentProviders: Array<{
+    providerId: string;
+    configured: boolean;
+    operational: boolean;
+    status: ComponentHealthStateDto;
+    checkedAt: string;
+    message: string;
+  }>;
+  subscriptionSummary: {
+    totalRecords: number;
+    paidActive: number;
+    paidCancelled: number;
+    free: number;
+    expired: number;
+  };
+  paymentSummary: {
+    totalPayments: number;
+    capturedCount: number;
+    failedCount: number;
+    refundedCount: number;
+    capturedVolumeInr: number;
+    webhookFailedCount: number;
+    refundCount: number;
+  };
+  compliance: ComplianceReadinessReportDto | null;
+}
+
+export interface AuditLogRecordDto {
+  id: string;
+  actorUserId: string | null;
+  action: string;
+  resourceType: string;
+  resourceId: string | null;
+  ipAddress: string | null;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
 

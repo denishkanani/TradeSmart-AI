@@ -314,7 +314,7 @@ export class MarketDataService {
           exchange: req.exchange,
           symbol: req.symbol,
         });
-        const hit = this.cache.get<NormalizedMarketQuote>(key);
+        const hit = await this.cache.getAsync<NormalizedMarketQuote>(key);
         if (hit) {
           this.assertModeAllowed(hit.value.provenance.feedMode);
           items.push(this.refreshQuoteFreshness(hit.value, true, hit.cachedAt));
@@ -341,7 +341,7 @@ export class MarketDataService {
               exchange: q.exchange,
               symbol: q.symbol,
             });
-            this.cache.set(cacheKey, normalized);
+            await this.cache.setAsync(cacheKey, normalized);
             items.push(normalized);
             returnedKeys.add(`${q.exchange}:${q.symbol}`);
           }

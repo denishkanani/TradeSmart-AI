@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Database,
+  Download,
   LogOut,
   Mail,
   ShieldCheck,
@@ -12,11 +14,15 @@ import {
 import type { NavRouteId } from '../config/navigation';
 import { useAuth } from '../context/AuthContext';
 import {
+  deleteMyAccountApi,
+  exportPersonalDataApi,
+  fetchPrivacyConsentsApi,
   fetchUserSessions,
   revokeUserSession,
+  updatePrivacyConsentsApi,
   updateUserProfile,
 } from '../services/apiClient';
-import type { SessionSummaryDto } from '../types/foundation';
+import type { PrivacyConsentCatalogItemDto, SessionSummaryDto } from '../types/foundation';
 import {
   EmptyState,
   ErrorState,
@@ -42,13 +48,19 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
     healthStatus,
     syncUserProfile,
     executeWithAuth,
+    logout,
     logoutAll,
   } = useAuth();
 
   const [fullName, setFullName] = useState(user?.fullName ?? '');
   const [sessions, setSessions] = useState<SessionSummaryDto[]>([]);
+  const [consents, setConsents] = useState<PrivacyConsentCatalogItemDto[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
+  const [exportingData, setExportingData] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
@@ -56,12 +68,16 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
     if (user?.fullName) setFullName(user.fullName);
   }, [user?.fullName]);
 
-  const loadSessions = useCallback(async () => {
+  const loadAccountSecurityData = useCallback(async () => {
     if (!isAuthenticated) return;
     setLoadingSessions(true);
     try {
-      const res = await executeWithAuth((token) => fetchUserSessions(token));
-      setSessions(res.sessions);
+      const [sessRes, consentRes] = await Promise.all([
+        executeWithAuth((token) => fetchUserSessions(token)),
+        executeWithAuth((token) => fetchPrivacyConsentsApi(token)).catch(() => ({ consents: [] })),
+      ]);
+      setSessions(sessRes.sessions);
+      setConsents(consentRes.consents);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to load active sessions.');
     } finally {
@@ -70,8 +86,8 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
   }, [executeWithAuth, isAuthenticated]);
 
   useEffect(() => {
-    loadSessions();
-  }, [loadSessions]);
+    void loadAccountSecurityData();
+  }, [loadAccountSecurityData]);
 
   const handleProfileSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -112,14 +128,78 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
     }
   };
 
+  const handleToggleConsent = async (item: PrivacyConsentCatalogItemDto) => {
+    setErrorMessage(null);
+    setStatusNotice(null);
+    try {
+      const res = await executeWithAuth((token) =>
+        updatePrivacyConsentsApi(token, [
+          { consentType: item.consentType, granted: !item.granted },
+        ]),
+      );
+      setConsents(res.consents);
+      setStatusNotice(`${item.title} preference updated.`);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to update privacy consent.');
+    }
+  };
+
+  const handleExportPersonalData = async () => {
+    setErrorMessage(null);
+    setStatusNotice(null);
+    setExportingData(true);
+    try {
+      const res = await executeWithAuth((token) => exportPersonalDataApi(token));
+      const blob = new Blob([JSON.stringify(res.exportBundle, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `tradesmart-personal-data-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setStatusNotice('DPDP personal data export generated and downloaded.');
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to export personal data.');
+    } finally {
+      setExportingData(false);
+    }
+  };
+
+  const handleDeleteAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+    setStatusNotice(null);
+    if (deleteConfirmText.trim() !== 'DELETE MY ACCOUNT') {
+      setErrorMessage('Type DELETE MY ACCOUNT exactly to confirm account erasure.');
+      return;
+    }
+    setDeletingAccount(true);
+    try {
+      await executeWithAuth((token) => deleteMyAccountApi(token, deleteReason.trim()));
+      await logout().catch(() => undefined);
+      onNavigate('register');
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Account deletion failed.');
+    } finally {
+      setDeletingAccount(false);
+    }
+  };
+
   return (
     <ResponsiveContainer className="space-y-6">
-      <GlassCard padding="md" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <GlassCard
+        padding="md"
+        className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+      >
         <div>
-          <p className="text-xs font-semibold text-emerald-400">Account &amp; Security Controls</p>
-          <h1 className="text-xl font-bold text-white">Profile, Sessions &amp; Persistence Status</h1>
+          <p className="text-xs font-semibold text-emerald-400">Account, Security &amp; DPDP Rights</p>
+          <h1 className="text-xl font-bold text-white">Profile, Sessions &amp; Privacy Controls</h1>
           <p className="text-xs text-[var(--ts-text-secondary)]">
-            Server-verified identity, RBAC tier status, and active refresh session management.
+            Server-verified identity, RBAC tier status, active sessions, DPDP consents, export, and erasure.
           </p>
         </div>
 
@@ -156,7 +236,7 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
             title="Sign in required for Account & Security settings"
             description={
               isDatabaseConnected
-                ? 'Sign in or create an account to manage your profile, active sessions, and saved watchlists or portfolios.'
+                ? 'Sign in or create an account to manage your profile, active sessions, DPDP privacy consents, and personal data export.'
                 : 'PostgreSQL persistence is currently not configured (DATABASE_URL missing). Configure PostgreSQL and run migrations to enable account registration and sessions.'
             }
             action={
@@ -172,101 +252,192 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
           />
         </GlassCard>
       ) : (
-        <div className="grid gap-6 lg:grid-cols-12">
-          {/* Profile & Entitlements */}
-          <GlassCard padding="md" className="space-y-4 lg:col-span-5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-white">Account Profile</h2>
-              <TierBadge tier={user.tier} />
-            </div>
-
-            <div className="space-y-2 rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] p-3 text-xs">
-              <div className="flex justify-between">
-                <span className="text-[var(--ts-text-muted)]">Email</span>
-                <span className="font-medium text-white">{user.email}</span>
+        <div className="space-y-6">
+          <div className="grid gap-6 lg:grid-cols-12">
+            {/* Profile & Entitlements */}
+            <GlassCard padding="md" className="space-y-4 lg:col-span-5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-semibold text-white">Account Profile</h2>
+                <TierBadge tier={user.tier} />
               </div>
-              <div className="flex justify-between">
-                <span className="text-[var(--ts-text-muted)]">Role (Server RBAC)</span>
-                <span className="font-medium text-emerald-300">{user.role}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[var(--ts-text-muted)]">Email Verified</span>
-                <span className="text-slate-200">{user.emailVerifiedAt ? 'Verified' : 'Unverified'}</span>
-              </div>
-            </div>
 
-            <form onSubmit={handleProfileSave} className="space-y-3">
-              <TextInput
-                label="Full Name"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                required
-              />
-              <PrimaryButton type="submit" size="sm" loading={savingProfile}>
-                Save Profile Name
-              </PrimaryButton>
-            </form>
-          </GlassCard>
-
-          {/* Active Refresh Sessions */}
-          <GlassCard padding="md" className="space-y-4 lg:col-span-7">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-base font-semibold text-white">Active Refresh Sessions</h2>
-                <p className="text-xs text-[var(--ts-text-muted)]">
-                  Rotating HttpOnly cookie sessions with family-wide reuse detection.
-                </p>
+              <div className="space-y-2 rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] p-3 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-[var(--ts-text-muted)]">Email</span>
+                  <span className="font-medium text-white">{user.email}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[var(--ts-text-muted)]">Role (Server RBAC)</span>
+                  <span className="font-medium text-emerald-300">{user.role}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[var(--ts-text-muted)]">Email Verified</span>
+                  <span className="text-slate-200">{user.emailVerifiedAt ? 'Verified' : 'Unverified'}</span>
+                </div>
               </div>
-              <SecondaryButton
-                size="sm"
-                leftIcon={<LogOut className="h-3.5 w-3.5" aria-hidden="true" />}
-                onClick={handleLogoutAll}
-              >
-                Log Out All Devices
-              </SecondaryButton>
-            </div>
 
-            {loadingSessions ? (
-              <LoadingSkeleton variant="line" rows={3} />
-            ) : sessions.length === 0 ? (
-              <EmptyState
-                icon={<ShieldCheck className="h-5 w-5" aria-hidden="true" />}
-                title="No active refresh sessions found"
-                description="Sign in again to issue a rotating refresh cookie session."
-              />
-            ) : (
-              <ul className="divide-y divide-[var(--ts-border-subtle)] rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)]">
-                {sessions.map((session) => (
-                  <li
-                    key={session.id}
-                    className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex items-center gap-2 font-medium text-white">
-                        <Smartphone className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
-                        <span className="truncate">{session.deviceLabel || 'Browser session'}</span>
-                        {session.isCurrent && (
-                          <span className="text-[11px] font-semibold text-emerald-400">· Current</span>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-[var(--ts-text-subtle)] ts-tabular">
-                        Started {new Date(session.createdAt).toLocaleString()} · Expires{' '}
-                        {new Date(session.expiresAt).toLocaleDateString()}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      aria-label={`Revoke session ${session.id}`}
-                      onClick={() => handleRevokeSession(session.id)}
-                      className="rounded p-1.5 text-[var(--ts-text-muted)] hover:bg-rose-500/10 hover:text-rose-400"
+              <form onSubmit={handleProfileSave} className="space-y-3">
+                <TextInput
+                  label="Full Name"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  required
+                />
+                <PrimaryButton type="submit" size="sm" loading={savingProfile}>
+                  Save Profile Name
+                </PrimaryButton>
+              </form>
+            </GlassCard>
+
+            {/* Active Refresh Sessions */}
+            <GlassCard padding="md" className="space-y-4 lg:col-span-7">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold text-white">Active Refresh Sessions</h2>
+                  <p className="text-xs text-[var(--ts-text-muted)]">
+                    Rotating HttpOnly cookie sessions with family-wide reuse detection.
+                  </p>
+                </div>
+                <SecondaryButton
+                  size="sm"
+                  leftIcon={<LogOut className="h-3.5 w-3.5" aria-hidden="true" />}
+                  onClick={handleLogoutAll}
+                >
+                  Log Out All Devices
+                </SecondaryButton>
+              </div>
+
+              {loadingSessions ? (
+                <LoadingSkeleton variant="line" rows={3} />
+              ) : sessions.length === 0 ? (
+                <EmptyState
+                  icon={<ShieldCheck className="h-5 w-5" aria-hidden="true" />}
+                  title="No active refresh sessions found"
+                  description="Sign in again to issue a rotating refresh cookie session."
+                />
+              ) : (
+                <ul className="divide-y divide-[var(--ts-border-subtle)] rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)]">
+                  {sessions.map((session) => (
+                    <li
+                      key={session.id}
+                      className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
                     >
-                      <Trash2 className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  </li>
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2 font-medium text-white">
+                          <Smartphone className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                          <span className="truncate">{session.deviceLabel || 'Browser session'}</span>
+                          {session.isCurrent && (
+                            <span className="text-[11px] font-semibold text-emerald-400">· Current</span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-[var(--ts-text-subtle)] ts-tabular">
+                          Started {new Date(session.createdAt).toLocaleString()} · Expires{' '}
+                          {new Date(session.expiresAt).toLocaleDateString()}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={`Revoke session ${session.id}`}
+                        onClick={() => handleRevokeSession(session.id)}
+                        className="rounded p-1.5 text-[var(--ts-text-muted)] hover:bg-rose-500/10 hover:text-rose-400"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </GlassCard>
+          </div>
+
+          {/* DPDP Privacy Consents, Export & Erasure */}
+          <div className="grid gap-6 lg:grid-cols-12">
+            <GlassCard padding="md" className="space-y-4 lg:col-span-7">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold text-white">
+                    DPDP Privacy Consents &amp; Data Export
+                  </h2>
+                  <p className="text-xs text-[var(--ts-text-muted)]">
+                    Manage granular processing consents and export your stored records under the DPDP
+                    Act, 2023.
+                  </p>
+                </div>
+                <SecondaryButton
+                  size="sm"
+                  loading={exportingData}
+                  onClick={() => void handleExportPersonalData()}
+                  leftIcon={<Download className="h-3.5 w-3.5" aria-hidden="true" />}
+                >
+                  Export Personal Data (JSON)
+                </SecondaryButton>
+              </div>
+
+              <div className="space-y-2">
+                {consents.map((item) => (
+                  <div
+                    key={item.consentType}
+                    className="flex items-start justify-between gap-3 rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] p-3 text-xs"
+                  >
+                    <div className="space-y-1">
+                      <p className="font-semibold text-white">
+                        {item.title}{' '}
+                        <span className="text-[11px] font-normal text-[var(--ts-text-muted)]">
+                          (v{item.policyVersion})
+                        </span>
+                      </p>
+                      <p className="text-[var(--ts-text-secondary)]">{item.description}</p>
+                    </div>
+                    <SecondaryButton
+                      size="sm"
+                      active={item.granted}
+                      onClick={() => void handleToggleConsent(item)}
+                    >
+                      {item.granted ? 'Granted' : 'Withdrawn'}
+                    </SecondaryButton>
+                  </div>
                 ))}
-              </ul>
-            )}
-          </GlassCard>
+              </div>
+            </GlassCard>
+
+            <GlassCard padding="md" className="space-y-4 lg:col-span-5 border-rose-500/30">
+              <div className="flex items-start gap-2.5 text-rose-300">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <div>
+                  <h2 className="text-base font-semibold text-white">Delete Account &amp; Erase Data</h2>
+                  <p className="mt-1 text-xs text-[var(--ts-text-secondary)]">
+                    Permanently revokes all sessions and erases your profile, watchlists, manual
+                    portfolios, alert rules, and consents. Non-PII audit metadata may be retained for
+                    statutory tax/payment compliance.
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={handleDeleteAccount} className="space-y-3">
+                <TextInput
+                  label="Reason (optional)"
+                  value={deleteReason}
+                  onChange={(e) => setDeleteReason(e.target.value)}
+                  placeholder="Optional feedback"
+                />
+                <TextInput
+                  label='Type "DELETE MY ACCOUNT" to confirm'
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value)}
+                  placeholder="DELETE MY ACCOUNT"
+                  required
+                />
+                <PrimaryButton
+                  type="submit"
+                  size="sm"
+                  loading={deletingAccount}
+                  disabled={deleteConfirmText.trim() !== 'DELETE MY ACCOUNT'}
+                >
+                  Permanently Delete Account
+                </PrimaryButton>
+              </form>
+            </GlassCard>
+          </div>
         </div>
       )}
     </ResponsiveContainer>

@@ -115,3 +115,12 @@ Located under `backend/providers/market_data/`:
 - **Freshness & Completeness Gating**: Every generated `PRE_MARKET`, `POST_MARKET`, and `WEEKLY_SUMMARY` report (`backend/services/reports/`) checks the underlying market indices (`NIFTY 50`, `SENSEX`, `BANK NIFTY`) and observations via `evaluateReportFreshness()`. Reports generated from stale quotes beyond `REPORT_STALE_THRESHOLD_SECONDS` are explicitly stamped `STALE`, and when no verified indices or market quotes exist, the report returns `UNAVAILABLE` without inventing fallback prices.
 - **No Fabricated Breadth or Sector Performance**: Market breadth (advancing, declining, unchanged counts and A/D ratio) and sector intelligence (`Strongest` / `Weakest` sectors) are computed strictly from verified exchange/symbol snapshots carrying verified sector classifications. When verified constituent coverage or sector tags are unavailable, those sections report `available: false` and explicit reason notices—never synthetic sector returns.
 - **Evidence-Grounded AI Narrative & Fallback**: Optional AI narrative polish reuses Phase 8's `AiOrchestrator` and `validateAiOutputAgainstEvidence()`. If the AI provider is unconfigured, throttled, or fails evidence validation, reports fall back cleanly to `DETERMINISTIC_FALLBACK` using verified quantitative observations only.
+
+---
+
+## 13. Distributed Cache Provenance & Commercial Licensing Gate (Phase 12 — Checked `2026-12-12`)
+
+- **Provenance Preservation in Redis**: `MarketDataCacheService.getAsync()` / `setAsync()` stores and retrieves serialized `StockQuote`, `MarketIndexSnapshot`, and `HistoricalCandle` envelopes in Redis (`REDIS_URL`) while preserving exact `MarketDataProvenance` (`providerId`, `feedMode`, `freshness`, `marketTimestamp`, `disclaimer`) and running `assertProvenanceIntegrity()` on read.
+- **Honest Redis Degradation**: When Redis is unconfigured or temporarily unreachable, market data caching falls back cleanly to local TTL memory (`Degraded` / `Unconfigured`) without fabricating quotes or elevating feed modes.
+- **Commercial Redistribution Gate**: Live multi-user redistribution via NSE Data & Analytics Ltd (DotEx) / BSE Domestic Data Services requires formal licensing verification (`MARKET_DATA_LICENSE_VERIFIED=true`), enforced alongside legal counsel review in [`REGULATORY_READINESS.md`](./REGULATORY_READINESS.md).
+

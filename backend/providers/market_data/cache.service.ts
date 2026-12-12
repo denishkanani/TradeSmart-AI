@@ -2,8 +2,11 @@
  * @fileoverview Provider-independent market data caching and in-flight request coalescing layer.
  * Keys incorporate providerId, exchange, symbol, and dataType. Preserves original provenance timestamps,
  * marks cached items explicitly, and never serves expired cache entries.
- * Note: Uses a bounded in-memory TTL store when REDIS_URL is unconfigured (non-distributed).
+ * Delegates to DistributedCacheService (Redis + memory fallback) when wired in Phase 12.
  */
+
+import type { DistributedCacheService } from '../../services/cache/cache.service';
+import type { CacheNamespace } from '../../services/cache/cache.interface';
 
 export interface MarketCacheEntry<T> {
   key: string;
@@ -16,10 +19,12 @@ export interface CacheDiagnostics {
   backend: 'in-memory-ttl' | 'redis';
   distributed: boolean;
   redisConfigured: boolean;
+  redisConnected?: boolean;
   ttlSeconds: number;
   entriesCount: number;
   hits: number;
   misses: number;
+  fallbackCount?: number;
   invalidations: number;
   inFlightCoalesced: number;
   limitationNote: string;
@@ -44,6 +49,13 @@ export function buildMarketCacheKey(params: {
   return parts.join(':');
 }
 
+function inferNamespace(key: string): CacheNamespace {
+  if (key.includes(':indices:')) return 'indices';
+  if (key.includes(':history:')) return 'history';
+  if (key.includes(':instrument:') || key.includes(':search:')) return 'instruments';
+  return 'quotes';
+}
+
 export class MarketDataCacheService {
   private readonly store = new Map<string, MarketCacheEntry<unknown>>();
   private readonly inFlight = new Map<string, Promise<unknown>>();
@@ -57,6 +69,7 @@ export class MarketDataCacheService {
       ttlSeconds: number;
       maxEntries?: number;
       redisConfigured?: boolean;
+      distributedCache?: DistributedCacheService;
     },
   ) {}
 
@@ -73,6 +86,13 @@ export class MarketDataCacheService {
     }
     this.hits++;
     return entry as MarketCacheEntry<T>;
+  }
+
+  async getAsync<T>(key: string, nowMs: number = Date.now()): Promise<MarketCacheEntry<T> | null> {
+    if (this.options.distributedCache) {
+      return this.options.distributedCache.get<T>(inferNamespace(key), key, nowMs);
+    }
+    return this.get<T>(key, nowMs);
   }
 
   set<T>(key: string, value: T, ttlSecondsOverride?: number, nowMs: number = Date.now()): MarketCacheEntry<T> {
@@ -95,6 +115,24 @@ export class MarketDataCacheService {
     return entry;
   }
 
+  async setAsync<T>(
+    key: string,
+    value: T,
+    ttlSecondsOverride?: number,
+    nowMs: number = Date.now(),
+  ): Promise<MarketCacheEntry<T>> {
+    if (this.options.distributedCache) {
+      return this.options.distributedCache.set<T>(
+        inferNamespace(key),
+        key,
+        value,
+        ttlSecondsOverride ?? this.options.ttlSeconds,
+        nowMs,
+      );
+    }
+    return this.set<T>(key, value, ttlSecondsOverride, nowMs);
+  }
+
   /**
    * Deduplicates concurrent identical upstream provider requests while caching settled results.
    */
@@ -108,6 +146,15 @@ export class MarketDataCacheService {
       decorateCached?: (value: T, cachedAt: string) => T;
     } = {},
   ): Promise<{ value: T; isCached: boolean; cachedAt: string | null }> {
+    if (this.options.distributedCache) {
+      return this.options.distributedCache.getOrLoad<T>(inferNamespace(key), key, loader, {
+        ttlSeconds: options.ttlSeconds ?? this.options.ttlSeconds,
+        bypassCache: options.bypassCache,
+        nowMs: options.nowMs,
+        decorateCached: options.decorateCached,
+      });
+    }
+
     const nowMs = options.nowMs ?? Date.now();
     if (!options.bypassCache) {
       const hit = this.get<T>(key, nowMs);
@@ -142,12 +189,18 @@ export class MarketDataCacheService {
   }
 
   invalidate(key: string): boolean {
+    if (this.options.distributedCache) {
+      void this.options.distributedCache.invalidate(inferNamespace(key), key);
+    }
     const deleted = this.store.delete(key);
     if (deleted) this.invalidations++;
     return deleted;
   }
 
   invalidateByPrefix(prefix: string): number {
+    if (this.options.distributedCache) {
+      void this.options.distributedCache.invalidatePrefix(inferNamespace(prefix), prefix);
+    }
     let removed = 0;
     for (const key of this.store.keys()) {
       if (key.startsWith(prefix)) {
@@ -162,14 +215,34 @@ export class MarketDataCacheService {
   clear(): void {
     this.invalidations += this.store.size;
     this.store.clear();
+    this.options.distributedCache?.clearLocalFallback();
   }
 
   getDiagnostics(): CacheDiagnostics {
+    if (this.options.distributedCache) {
+      const dist = this.options.distributedCache.getDiagnostics();
+      return {
+        backend: dist.backend,
+        distributed: dist.distributed,
+        redisConfigured: dist.redisConfigured,
+        redisConnected: dist.redisConnected,
+        ttlSeconds: this.options.ttlSeconds,
+        entriesCount: dist.entriesCount,
+        hits: dist.hits,
+        misses: dist.misses,
+        fallbackCount: dist.fallbackCount,
+        invalidations: dist.invalidations,
+        inFlightCoalesced: dist.inFlightCoalesced,
+        limitationNote: dist.limitationNote,
+      };
+    }
+
     const redisConfigured = Boolean(this.options.redisConfigured);
     return {
       backend: 'in-memory-ttl',
       distributed: false,
       redisConfigured,
+      redisConnected: false,
       ttlSeconds: this.options.ttlSeconds,
       entriesCount: this.store.size,
       hits: this.hits,

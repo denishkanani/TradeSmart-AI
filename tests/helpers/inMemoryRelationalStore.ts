@@ -30,6 +30,9 @@ import type {
   NotificationDeliveryEntity,
   NotificationPreferencesEntity,
   NotificationWebhookEventEntity,
+  PaymentRefundEntity,
+  PaymentStatus,
+  PaymentWebhookEventEntity,
   PortfolioAlertEventEntity,
   PortfolioAlertRuleEntity,
   PortfolioAlertType,
@@ -37,7 +40,10 @@ import type {
   PortfolioTrackerEntity,
   PortfolioTransactionEntity,
   PortfolioTransactionType,
+  PrivacyConsentEntity,
+  PrivacyConsentType,
   RefreshSessionEntity,
+  RefundStatus,
   ReportGenerationMode,
   RiskReportHistoryEntity,
   RiskReportType,
@@ -47,6 +53,8 @@ import type {
   ScheduledReportJobEntity,
   ScreenerExchangeScope,
   ScreenerLogicalOperator,
+  SubscriptionInvoiceEntity,
+  SubscriptionPaymentEntity,
   SubscriptionStatus,
   SubscriptionTier,
   TemplateApprovalStatus,
@@ -86,6 +94,11 @@ interface RelationalSnapshot {
   whatsappTemplates: Map<string, WhatsAppTemplateRegistryEntity>;
   notificationDeliveries: Map<string, NotificationDeliveryEntity>;
   webhookEvents: Map<string, NotificationWebhookEventEntity>;
+  subscriptionPayments: Map<string, SubscriptionPaymentEntity>;
+  subscriptionInvoices: Map<string, SubscriptionInvoiceEntity>;
+  paymentWebhookEvents: Map<string, PaymentWebhookEventEntity>;
+  paymentRefunds: Map<string, PaymentRefundEntity>;
+  privacyConsents: Map<string, PrivacyConsentEntity>;
 }
 
 function cloneSnapshot(src: RelationalSnapshot): RelationalSnapshot {
@@ -178,6 +191,21 @@ function cloneSnapshot(src: RelationalSnapshot): RelationalSnapshot {
     webhookEvents: new Map(
       [...src.webhookEvents.entries()].map(([k, v]) => [k, structuredClone(v)]),
     ),
+    subscriptionPayments: new Map(
+      [...src.subscriptionPayments.entries()].map(([k, v]) => [k, structuredClone(v)]),
+    ),
+    subscriptionInvoices: new Map(
+      [...src.subscriptionInvoices.entries()].map(([k, v]) => [k, structuredClone(v)]),
+    ),
+    paymentWebhookEvents: new Map(
+      [...src.paymentWebhookEvents.entries()].map(([k, v]) => [k, structuredClone(v)]),
+    ),
+    paymentRefunds: new Map(
+      [...src.paymentRefunds.entries()].map(([k, v]) => [k, structuredClone(v)]),
+    ),
+    privacyConsents: new Map(
+      [...src.privacyConsents.entries()].map(([k, v]) => [k, structuredClone(v)]),
+    ),
   };
 }
 
@@ -209,6 +237,11 @@ export class InMemoryRelationalStore implements PersistenceRepository {
     whatsappTemplates: new Map(),
     notificationDeliveries: new Map(),
     webhookEvents: new Map(),
+    subscriptionPayments: new Map(),
+    subscriptionInvoices: new Map(),
+    paymentWebhookEvents: new Map(),
+    paymentRefunds: new Map(),
+    privacyConsents: new Map(),
   };
 
   getAuditLogs(): AuditLogEntity[] {
@@ -521,6 +554,10 @@ export class InMemoryRelationalStore implements PersistenceRepository {
       status: SubscriptionStatus;
       billingCycle: 'NONE' | 'MONTHLY' | 'ANNUAL';
       expiresAt: string | null;
+      autoRenew?: boolean;
+      gatewayProvider?: string;
+      gatewaySubscriptionRef?: string | null;
+      cancelledAt?: string | null;
     },
   ): Promise<UserSubscriptionEntity> {
     const nowIso = new Date().toISOString();
@@ -532,6 +569,12 @@ export class InMemoryRelationalStore implements PersistenceRepository {
       stored.status = input.status;
       stored.billingCycle = input.billingCycle;
       stored.expiresAt = input.expiresAt;
+      if (input.autoRenew !== undefined) stored.autoRenew = input.autoRenew;
+      if (input.gatewayProvider !== undefined) stored.gatewayProvider = input.gatewayProvider;
+      if (input.gatewaySubscriptionRef !== undefined) {
+        stored.gatewaySubscriptionRef = input.gatewaySubscriptionRef;
+      }
+      if (input.cancelledAt !== undefined) stored.cancelledAt = input.cancelledAt;
       stored.updatedAt = nowIso;
       return { ...stored };
     }
@@ -544,10 +587,10 @@ export class InMemoryRelationalStore implements PersistenceRepository {
       billingCycle: input.billingCycle,
       startedAt: nowIso,
       expiresAt: input.expiresAt,
-      cancelledAt: null,
-      autoRenew: false,
-      gatewayProvider: 'unconfigured',
-      gatewaySubscriptionRef: null,
+      cancelledAt: input.cancelledAt ?? null,
+      autoRenew: input.autoRenew ?? false,
+      gatewayProvider: input.gatewayProvider ?? 'unconfigured',
+      gatewaySubscriptionRef: input.gatewaySubscriptionRef ?? null,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -2093,5 +2136,460 @@ export class InMemoryRelationalStore implements PersistenceRepository {
     };
     this.state.webhookEvents.set(created.id, created);
     return { created: true, event: structuredClone(created) };
+  }
+
+  async createSubscriptionPayment(input: {
+    subscriptionId: string | null;
+    userId: string;
+    planCode: string;
+    billingCycle: 'MONTHLY' | 'ANNUAL';
+    amountInr: string;
+    amountPaise: number;
+    status: PaymentStatus;
+    gatewayProvider: string;
+    gatewayOrderId: string | null;
+    gatewayPaymentId?: string | null;
+    gatewaySubscriptionRef?: string | null;
+    idempotencyKey?: string | null;
+    metadata?: Record<string, unknown>;
+    paidAt?: string | null;
+  }): Promise<SubscriptionPaymentEntity> {
+    if (input.amountPaise <= 0) {
+      throw new RepositoryError('CONSTRAINT_VIOLATION', 'Payment amount must be strictly positive.');
+    }
+    if (input.gatewayOrderId) {
+      for (const existing of this.state.subscriptionPayments.values()) {
+        if (
+          existing.gatewayProvider === input.gatewayProvider &&
+          existing.gatewayOrderId === input.gatewayOrderId
+        ) {
+          throw new RepositoryError('CONFLICT', 'Duplicate gateway order ID.');
+        }
+      }
+    }
+    if (input.idempotencyKey) {
+      for (const existing of this.state.subscriptionPayments.values()) {
+        if (existing.userId === input.userId && existing.idempotencyKey === input.idempotencyKey) {
+          throw new RepositoryError('CONFLICT', 'Duplicate idempotency key.');
+        }
+      }
+    }
+    const nowIso = new Date().toISOString();
+    const entity: SubscriptionPaymentEntity = {
+      id: crypto.randomUUID(),
+      subscriptionId: input.subscriptionId,
+      userId: input.userId,
+      purpose: 'PLATFORM_SUBSCRIPTION_FEE',
+      planCode: input.planCode,
+      billingCycle: input.billingCycle,
+      amountInr: Number(input.amountInr).toFixed(2),
+      amountPaise: input.amountPaise,
+      currency: 'INR',
+      status: input.status,
+      gatewayProvider: input.gatewayProvider,
+      gatewayOrderId: input.gatewayOrderId,
+      gatewayPaymentId: input.gatewayPaymentId ?? null,
+      gatewaySubscriptionRef: input.gatewaySubscriptionRef ?? null,
+      idempotencyKey: input.idempotencyKey ?? null,
+      failureReason: null,
+      metadata: structuredClone(input.metadata ?? {}),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      paidAt: input.paidAt ?? null,
+    };
+    this.state.subscriptionPayments.set(entity.id, entity);
+    return structuredClone(entity);
+  }
+
+  async updateSubscriptionPayment(
+    paymentId: string,
+    patch: Partial<{
+      subscriptionId: string | null;
+      status: PaymentStatus;
+      gatewayOrderId: string | null;
+      gatewayPaymentId: string | null;
+      gatewaySubscriptionRef: string | null;
+      failureReason: string | null;
+      metadata: Record<string, unknown>;
+      paidAt: string | null;
+    }>,
+  ): Promise<SubscriptionPaymentEntity | null> {
+    const existing = this.state.subscriptionPayments.get(paymentId);
+    if (!existing) return null;
+    if (patch.subscriptionId !== undefined) existing.subscriptionId = patch.subscriptionId;
+    if (patch.status !== undefined) existing.status = patch.status;
+    if (patch.gatewayOrderId !== undefined) existing.gatewayOrderId = patch.gatewayOrderId;
+    if (patch.gatewayPaymentId !== undefined) existing.gatewayPaymentId = patch.gatewayPaymentId;
+    if (patch.gatewaySubscriptionRef !== undefined) {
+      existing.gatewaySubscriptionRef = patch.gatewaySubscriptionRef;
+    }
+    if (patch.failureReason !== undefined) existing.failureReason = patch.failureReason;
+    if (patch.metadata !== undefined) existing.metadata = structuredClone(patch.metadata);
+    if (patch.paidAt !== undefined) existing.paidAt = patch.paidAt;
+    existing.updatedAt = new Date().toISOString();
+    return structuredClone(existing);
+  }
+
+  async getSubscriptionPaymentById(paymentId: string): Promise<SubscriptionPaymentEntity | null> {
+    const found = this.state.subscriptionPayments.get(paymentId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async findSubscriptionPaymentByGatewayOrderId(
+    provider: string,
+    gatewayOrderId: string,
+  ): Promise<SubscriptionPaymentEntity | null> {
+    for (const p of this.state.subscriptionPayments.values()) {
+      if (p.gatewayProvider === provider && p.gatewayOrderId === gatewayOrderId) {
+        return structuredClone(p);
+      }
+    }
+    return null;
+  }
+
+  async findSubscriptionPaymentByGatewayPaymentId(
+    provider: string,
+    gatewayPaymentId: string,
+  ): Promise<SubscriptionPaymentEntity | null> {
+    for (const p of this.state.subscriptionPayments.values()) {
+      if (p.gatewayProvider === provider && p.gatewayPaymentId === gatewayPaymentId) {
+        return structuredClone(p);
+      }
+    }
+    return null;
+  }
+
+  async findSubscriptionPaymentByIdempotencyKey(
+    userId: string,
+    idempotencyKey: string,
+  ): Promise<SubscriptionPaymentEntity | null> {
+    for (const p of this.state.subscriptionPayments.values()) {
+      if (p.userId === userId && p.idempotencyKey === idempotencyKey) {
+        return structuredClone(p);
+      }
+    }
+    return null;
+  }
+
+  async listUserSubscriptionPayments(
+    userId: string,
+    limit: number,
+  ): Promise<SubscriptionPaymentEntity[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    return [...this.state.subscriptionPayments.values()]
+      .filter((p) => p.userId === userId)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, safeLimit)
+      .map((p) => structuredClone(p));
+  }
+
+  async listAllSubscriptionPayments(options?: {
+    status?: PaymentStatus;
+    limit?: number;
+    offset?: number;
+  }): Promise<SubscriptionPaymentEntity[]> {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(options?.limit ?? 50)));
+    const safeOffset = Math.max(0, Math.floor(options?.offset ?? 0));
+    return [...this.state.subscriptionPayments.values()]
+      .filter((p) => (!options?.status ? true : p.status === options.status))
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(safeOffset, safeOffset + safeLimit)
+      .map((p) => structuredClone(p));
+  }
+
+  async createSubscriptionInvoiceIfNew(input: {
+    invoiceNumber: string;
+    paymentId: string;
+    userId: string;
+    planCode: string;
+    billingCycle: 'MONTHLY' | 'ANNUAL';
+    subtotalInr: string;
+    taxInr: string;
+    totalInr: string;
+    status?: 'ISSUED' | 'VOID' | 'REFUNDED';
+  }): Promise<SubscriptionInvoiceEntity> {
+    for (const inv of this.state.subscriptionInvoices.values()) {
+      if (inv.paymentId === input.paymentId) return structuredClone(inv);
+    }
+    const created: SubscriptionInvoiceEntity = {
+      id: crypto.randomUUID(),
+      invoiceNumber: input.invoiceNumber,
+      paymentId: input.paymentId,
+      userId: input.userId,
+      planCode: input.planCode,
+      billingCycle: input.billingCycle,
+      subtotalInr: input.subtotalInr,
+      taxInr: input.taxInr,
+      totalInr: input.totalInr,
+      currency: 'INR',
+      issuedAt: new Date().toISOString(),
+      status: input.status ?? 'ISSUED',
+    };
+    this.state.subscriptionInvoices.set(created.id, created);
+    return structuredClone(created);
+  }
+
+  async listUserSubscriptionInvoices(
+    userId: string,
+    limit: number,
+  ): Promise<SubscriptionInvoiceEntity[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    return [...this.state.subscriptionInvoices.values()]
+      .filter((i) => i.userId === userId)
+      .sort((a, b) => Date.parse(b.issuedAt) - Date.parse(a.issuedAt))
+      .slice(0, safeLimit)
+      .map((i) => structuredClone(i));
+  }
+
+  async updateSubscriptionInvoiceStatus(
+    paymentId: string,
+    status: 'ISSUED' | 'VOID' | 'REFUNDED',
+  ): Promise<SubscriptionInvoiceEntity | null> {
+    for (const inv of this.state.subscriptionInvoices.values()) {
+      if (inv.paymentId === paymentId) {
+        inv.status = status;
+        return structuredClone(inv);
+      }
+    }
+    return null;
+  }
+
+  async recordPaymentWebhookEventIfNew(input: {
+    providerId: string;
+    eventId: string;
+    eventType: string;
+    gatewayPaymentId: string | null;
+    gatewayOrderId: string | null;
+    signatureValid: boolean;
+    processingStatus: 'PROCESSED' | 'DUPLICATE_IGNORED' | 'FAILED' | 'REJECTED';
+    errorMessage?: string | null;
+    payloadSanitized: Record<string, unknown>;
+    processedAt?: string | null;
+  }): Promise<{ created: boolean; event: PaymentWebhookEventEntity }> {
+    for (const existing of this.state.paymentWebhookEvents.values()) {
+      if (existing.providerId === input.providerId && existing.eventId === input.eventId) {
+        return { created: false, event: structuredClone(existing) };
+      }
+    }
+    const created: PaymentWebhookEventEntity = {
+      id: crypto.randomUUID(),
+      providerId: input.providerId,
+      eventId: input.eventId,
+      eventType: input.eventType,
+      gatewayPaymentId: input.gatewayPaymentId,
+      gatewayOrderId: input.gatewayOrderId,
+      signatureValid: input.signatureValid,
+      processingStatus: input.processingStatus,
+      errorMessage: input.errorMessage ?? null,
+      payloadSanitized: structuredClone(input.payloadSanitized),
+      receivedAt: new Date().toISOString(),
+      processedAt: input.processedAt ?? null,
+    };
+    this.state.paymentWebhookEvents.set(created.id, created);
+    return { created: true, event: structuredClone(created) };
+  }
+
+  async updatePaymentWebhookEventStatus(
+    eventRowId: string,
+    patch: {
+      processingStatus: 'PROCESSED' | 'DUPLICATE_IGNORED' | 'FAILED' | 'REJECTED';
+      errorMessage?: string | null;
+      processedAt?: string | null;
+    },
+  ): Promise<PaymentWebhookEventEntity | null> {
+    const existing = this.state.paymentWebhookEvents.get(eventRowId);
+    if (!existing) return null;
+    existing.processingStatus = patch.processingStatus;
+    if (patch.errorMessage !== undefined) existing.errorMessage = patch.errorMessage;
+    if (patch.processedAt !== undefined) existing.processedAt = patch.processedAt;
+    return structuredClone(existing);
+  }
+
+  async listPaymentWebhookEvents(options?: {
+    status?: 'PROCESSED' | 'DUPLICATE_IGNORED' | 'FAILED' | 'REJECTED';
+    limit?: number;
+  }): Promise<PaymentWebhookEventEntity[]> {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(options?.limit ?? 50)));
+    return [...this.state.paymentWebhookEvents.values()]
+      .filter((e) => (!options?.status ? true : e.processingStatus === options.status))
+      .sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt))
+      .slice(0, safeLimit)
+      .map((e) => structuredClone(e));
+  }
+
+  async createPaymentRefund(input: {
+    paymentId: string;
+    userId: string;
+    gatewayProvider: string;
+    gatewayRefundId: string | null;
+    amountInr: string;
+    amountPaise: number;
+    reason: string;
+    status: RefundStatus;
+    initiatedByUserId: string | null;
+    processedAt?: string | null;
+  }): Promise<PaymentRefundEntity> {
+    const entity: PaymentRefundEntity = {
+      id: crypto.randomUUID(),
+      paymentId: input.paymentId,
+      userId: input.userId,
+      gatewayProvider: input.gatewayProvider,
+      gatewayRefundId: input.gatewayRefundId,
+      amountInr: Number(input.amountInr).toFixed(2),
+      amountPaise: input.amountPaise,
+      currency: 'INR',
+      reason: input.reason,
+      status: input.status,
+      initiatedByUserId: input.initiatedByUserId,
+      createdAt: new Date().toISOString(),
+      processedAt: input.processedAt ?? null,
+    };
+    this.state.paymentRefunds.set(entity.id, entity);
+    return structuredClone(entity);
+  }
+
+  async updatePaymentRefund(
+    refundId: string,
+    patch: Partial<{
+      gatewayRefundId: string | null;
+      status: RefundStatus;
+      processedAt: string | null;
+    }>,
+  ): Promise<PaymentRefundEntity | null> {
+    const existing = this.state.paymentRefunds.get(refundId);
+    if (!existing) return null;
+    if (patch.gatewayRefundId !== undefined) existing.gatewayRefundId = patch.gatewayRefundId;
+    if (patch.status !== undefined) existing.status = patch.status;
+    if (patch.processedAt !== undefined) existing.processedAt = patch.processedAt;
+    return structuredClone(existing);
+  }
+
+  async listPaymentRefunds(options?: {
+    userId?: string;
+    limit?: number;
+  }): Promise<PaymentRefundEntity[]> {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(options?.limit ?? 50)));
+    return [...this.state.paymentRefunds.values()]
+      .filter((r) => (!options?.userId ? true : r.userId === options.userId))
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, safeLimit)
+      .map((r) => structuredClone(r));
+  }
+
+  async listUserPrivacyConsents(userId: string): Promise<PrivacyConsentEntity[]> {
+    return [...this.state.privacyConsents.values()]
+      .filter((c) => c.userId === userId)
+      .sort((a, b) => a.consentType.localeCompare(b.consentType))
+      .map((c) => structuredClone(c));
+  }
+
+  async upsertPrivacyConsent(input: {
+    userId: string;
+    consentType: PrivacyConsentType;
+    consentVersion: string;
+    granted: boolean;
+    source: string;
+    ipAddress: string;
+  }): Promise<PrivacyConsentEntity> {
+    const nowIso = new Date().toISOString();
+    for (const existing of this.state.privacyConsents.values()) {
+      if (existing.userId === input.userId && existing.consentType === input.consentType) {
+        existing.consentVersion = input.consentVersion;
+        existing.granted = input.granted;
+        existing.source = input.source;
+        existing.ipAddress = input.ipAddress;
+        existing.grantedAt = input.granted ? nowIso : null;
+        existing.revokedAt = input.granted ? null : nowIso;
+        existing.updatedAt = nowIso;
+        return structuredClone(existing);
+      }
+    }
+    const created: PrivacyConsentEntity = {
+      id: crypto.randomUUID(),
+      userId: input.userId,
+      consentType: input.consentType,
+      consentVersion: input.consentVersion,
+      granted: input.granted,
+      source: input.source,
+      ipAddress: input.ipAddress,
+      grantedAt: input.granted ? nowIso : null,
+      revokedAt: input.granted ? null : nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.state.privacyConsents.set(created.id, created);
+    return structuredClone(created);
+  }
+
+  async listAuditLogs(limit: number, actionPrefix?: string): Promise<AuditLogEntity[]> {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    return [...this.state.auditLogs]
+      .filter((l) => (!actionPrefix ? true : l.action.startsWith(actionPrefix)))
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, safeLimit)
+      .map((l) => structuredClone(l));
+  }
+
+  async listAllUserSubscriptions(limit: number): Promise<UserSubscriptionEntity[]> {
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    return [...this.state.subscriptions.values()]
+      .sort((a, b) => Date.parse(b.updatedAt ?? b.startedAt) - Date.parse(a.updatedAt ?? a.startedAt))
+      .slice(0, safeLimit)
+      .map((s) => structuredClone(s));
+  }
+
+  async deleteUserAccountData(userId: string): Promise<boolean> {
+    if (!this.state.users.has(userId)) return false;
+    this.state.users.delete(userId);
+    for (const [k, v] of this.state.subscriptions.entries()) {
+      if (v.userId === userId) this.state.subscriptions.delete(k);
+    }
+    for (const [k, v] of this.state.refreshSessions.entries()) {
+      if (v.userId === userId) this.state.refreshSessions.delete(k);
+    }
+    for (const [k, v] of this.state.actionTokens.entries()) {
+      if (v.userId === userId) this.state.actionTokens.delete(k);
+    }
+    for (const [k, v] of this.state.watchlists.entries()) {
+      if (v.userId === userId) {
+        this.state.watchlists.delete(k);
+        for (const [ik, iv] of this.state.watchlistItems.entries()) {
+          if (iv.watchlistId === k) this.state.watchlistItems.delete(ik);
+        }
+      }
+    }
+    for (const [k, v] of this.state.savedScreeners.entries()) {
+      if (v.userId === userId) this.state.savedScreeners.delete(k);
+    }
+    for (const [k, v] of this.state.portfolios.entries()) {
+      if (v.userId === userId) {
+        this.state.portfolios.delete(k);
+        for (const [hk, hv] of this.state.holdings.entries()) {
+          if (hv.portfolioId === k) this.state.holdings.delete(hk);
+        }
+      }
+    }
+    for (const [k, v] of this.state.privacyConsents.entries()) {
+      if (v.userId === userId) this.state.privacyConsents.delete(k);
+    }
+    for (const [k, v] of this.state.whatsappConsents.entries()) {
+      if (v.userId === userId) this.state.whatsappConsents.delete(k);
+    }
+    for (const [k, v] of this.state.notificationPreferences.entries()) {
+      if (v.userId === userId) this.state.notificationPreferences.delete(k);
+    }
+    for (const [k, v] of this.state.notificationDeliveries.entries()) {
+      if (v.userId === userId) this.state.notificationDeliveries.delete(k);
+    }
+    for (const [k, v] of this.state.subscriptionPayments.entries()) {
+      if (v.userId === userId) this.state.subscriptionPayments.delete(k);
+    }
+    for (const [k, v] of this.state.subscriptionInvoices.entries()) {
+      if (v.userId === userId) this.state.subscriptionInvoices.delete(k);
+    }
+    for (const [k, v] of this.state.paymentRefunds.entries()) {
+      if (v.userId === userId) this.state.paymentRefunds.delete(k);
+    }
+    return true;
   }
 }

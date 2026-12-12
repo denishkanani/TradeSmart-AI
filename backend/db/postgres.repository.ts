@@ -3,7 +3,7 @@
  * All SQL statements are strictly parameterized via Drizzle query builders.
  */
 
-import { and, asc, count, desc, eq, gte, inArray, isNull, lte, or } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, isNull, like, lte, or } from 'drizzle-orm';
 import type {
   AccountStatus,
   AiMarketSummaryEntity,
@@ -24,6 +24,9 @@ import type {
   NotificationDeliveryEntity,
   NotificationPreferencesEntity,
   NotificationWebhookEventEntity,
+  PaymentRefundEntity,
+  PaymentStatus,
+  PaymentWebhookEventEntity,
   PortfolioAlertEventEntity,
   PortfolioAlertRuleEntity,
   PortfolioAlertType,
@@ -31,7 +34,10 @@ import type {
   PortfolioTrackerEntity,
   PortfolioTransactionEntity,
   PortfolioTransactionType,
+  PrivacyConsentEntity,
+  PrivacyConsentType,
   RefreshSessionEntity,
+  RefundStatus,
   ReportGenerationMode,
   RiskReportHistoryEntity,
   RiskReportType,
@@ -41,6 +47,8 @@ import type {
   ScheduledReportJobEntity,
   ScreenerExchangeScope,
   ScreenerLogicalOperator,
+  SubscriptionInvoiceEntity,
+  SubscriptionPaymentEntity,
   SubscriptionStatus,
   SubscriptionTier,
   TemplateApprovalStatus,
@@ -69,15 +77,20 @@ import {
   notificationDeliveries,
   notificationPreferences,
   notificationWebhookEvents,
+  paymentRefunds,
+  paymentWebhookEvents,
   portfolioAlertEvents,
   portfolioAlertRules,
   portfolioPerformanceSnapshots,
   portfolioTrackers,
   portfolioTransactions,
+  privacyConsents,
   refreshSessions,
   riskReportHistory,
   savedScreeners,
   scheduledReportJobs,
+  subscriptionInvoices,
+  subscriptionPayments,
   trackedHoldings,
   userSubscriptions,
   userWatchlists,
@@ -664,10 +677,15 @@ export class PostgresRepository implements PersistenceRepository {
       status: SubscriptionStatus;
       billingCycle: 'NONE' | 'MONTHLY' | 'ANNUAL';
       expiresAt: string | null;
+      autoRenew?: boolean;
+      gatewayProvider?: string;
+      gatewaySubscriptionRef?: string | null;
+      cancelledAt?: string | null;
     },
   ): Promise<UserSubscriptionEntity> {
     const now = new Date();
     const expiresDate = input.expiresAt ? new Date(input.expiresAt) : null;
+    const cancelledDate = input.cancelledAt === undefined ? undefined : input.cancelledAt ? new Date(input.cancelledAt) : null;
     const [row] = await this.db
       .insert(userSubscriptions)
       .values({
@@ -676,6 +694,10 @@ export class PostgresRepository implements PersistenceRepository {
         planCode: input.planCode,
         subscriptionStatus: input.status,
         billingInterval: input.billingCycle,
+        autoRenew: input.autoRenew ?? false,
+        gatewayProvider: input.gatewayProvider ?? 'unconfigured',
+        gatewaySubscriptionRef: input.gatewaySubscriptionRef ?? null,
+        cancelledAt: cancelledDate ?? null,
         startedAt: now,
         expiresAt: expiresDate,
         updatedAt: now,
@@ -688,6 +710,12 @@ export class PostgresRepository implements PersistenceRepository {
           subscriptionStatus: input.status,
           billingInterval: input.billingCycle,
           expiresAt: expiresDate,
+          ...(input.autoRenew !== undefined ? { autoRenew: input.autoRenew } : {}),
+          ...(input.gatewayProvider !== undefined ? { gatewayProvider: input.gatewayProvider } : {}),
+          ...(input.gatewaySubscriptionRef !== undefined
+            ? { gatewaySubscriptionRef: input.gatewaySubscriptionRef }
+            : {}),
+          ...(cancelledDate !== undefined ? { cancelledAt: cancelledDate } : {}),
           updatedAt: now,
         },
       })
@@ -3020,5 +3048,600 @@ export class PostgresRepository implements PersistenceRepository {
       }
       mapPgError(error, 'Failed to store webhook event.');
     }
+  }
+
+  private mapSubscriptionPayment(row: typeof subscriptionPayments.$inferSelect): SubscriptionPaymentEntity {
+    return {
+      id: row.id,
+      subscriptionId: row.subscriptionId,
+      userId: row.userId,
+      purpose: 'PLATFORM_SUBSCRIPTION_FEE',
+      planCode: row.planCode,
+      billingCycle: row.billingInterval === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY',
+      amountInr: Number(row.amountInr).toFixed(2),
+      amountPaise: row.amountPaise,
+      currency: 'INR',
+      status: row.status,
+      gatewayProvider: row.gatewayProvider,
+      gatewayOrderId: row.gatewayOrderId,
+      gatewayPaymentId: row.gatewayPaymentId,
+      gatewaySubscriptionRef: row.gatewaySubscriptionRef,
+      idempotencyKey: row.idempotencyKey,
+      failureReason: row.failureReason,
+      metadata: row.metadata ?? {},
+      createdAt: toRequiredIso(row.createdAt),
+      updatedAt: toRequiredIso(row.updatedAt),
+      paidAt: toIso(row.paidAt),
+    };
+  }
+
+  private mapSubscriptionInvoice(row: typeof subscriptionInvoices.$inferSelect): SubscriptionInvoiceEntity {
+    return {
+      id: row.id,
+      invoiceNumber: row.invoiceNumber,
+      paymentId: row.paymentId,
+      userId: row.userId,
+      planCode: row.planCode,
+      billingCycle: row.billingInterval === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY',
+      subtotalInr: Number(row.subtotalInr).toFixed(2),
+      taxInr: Number(row.taxInr).toFixed(2),
+      totalInr: Number(row.totalInr).toFixed(2),
+      currency: 'INR',
+      issuedAt: toRequiredIso(row.issuedAt),
+      status: row.status,
+    };
+  }
+
+  private mapPaymentWebhookEvent(row: typeof paymentWebhookEvents.$inferSelect): PaymentWebhookEventEntity {
+    return {
+      id: row.id,
+      providerId: row.providerId,
+      eventId: row.eventId,
+      eventType: row.eventType,
+      gatewayPaymentId: row.gatewayPaymentId,
+      gatewayOrderId: row.gatewayOrderId,
+      signatureValid: row.signatureValid,
+      processingStatus: row.processingStatus,
+      errorMessage: row.errorMessage,
+      payloadSanitized: row.payloadSanitized ?? {},
+      receivedAt: toRequiredIso(row.receivedAt),
+      processedAt: toIso(row.processedAt),
+    };
+  }
+
+  private mapPaymentRefund(row: typeof paymentRefunds.$inferSelect): PaymentRefundEntity {
+    return {
+      id: row.id,
+      paymentId: row.paymentId,
+      userId: row.userId,
+      gatewayProvider: row.gatewayProvider,
+      gatewayRefundId: row.gatewayRefundId,
+      amountInr: Number(row.amountInr).toFixed(2),
+      amountPaise: row.amountPaise,
+      currency: 'INR',
+      reason: row.reason,
+      status: row.status,
+      initiatedByUserId: row.initiatedByUserId,
+      createdAt: toRequiredIso(row.createdAt),
+      processedAt: toIso(row.processedAt),
+    };
+  }
+
+  private mapPrivacyConsent(row: typeof privacyConsents.$inferSelect): PrivacyConsentEntity {
+    return {
+      id: row.id,
+      userId: row.userId,
+      consentType: row.consentType,
+      consentVersion: row.consentVersion,
+      granted: row.granted,
+      source: row.source,
+      ipAddress: row.ipAddress,
+      grantedAt: toIso(row.grantedAt),
+      revokedAt: toIso(row.revokedAt),
+      createdAt: toRequiredIso(row.createdAt),
+      updatedAt: toRequiredIso(row.updatedAt),
+    };
+  }
+
+  async createSubscriptionPayment(input: {
+    subscriptionId: string | null;
+    userId: string;
+    planCode: string;
+    billingCycle: 'MONTHLY' | 'ANNUAL';
+    amountInr: string;
+    amountPaise: number;
+    status: PaymentStatus;
+    gatewayProvider: string;
+    gatewayOrderId: string | null;
+    gatewayPaymentId?: string | null;
+    gatewaySubscriptionRef?: string | null;
+    idempotencyKey?: string | null;
+    metadata?: Record<string, unknown>;
+    paidAt?: string | null;
+  }): Promise<SubscriptionPaymentEntity> {
+    try {
+      const [row] = await this.db
+        .insert(subscriptionPayments)
+        .values({
+          subscriptionId: input.subscriptionId,
+          userId: input.userId,
+          purpose: 'PLATFORM_SUBSCRIPTION_FEE',
+          planCode: input.planCode,
+          billingInterval: input.billingCycle,
+          amountInr: input.amountInr,
+          amountPaise: input.amountPaise,
+          currency: 'INR',
+          status: input.status,
+          gatewayProvider: input.gatewayProvider,
+          gatewayOrderId: input.gatewayOrderId,
+          gatewayPaymentId: input.gatewayPaymentId ?? null,
+          gatewaySubscriptionRef: input.gatewaySubscriptionRef ?? null,
+          idempotencyKey: input.idempotencyKey ?? null,
+          metadata: input.metadata ?? {},
+          paidAt: input.paidAt ? new Date(input.paidAt) : null,
+        })
+        .returning();
+      return this.mapSubscriptionPayment(row);
+    } catch (error) {
+      mapPgError(error, 'Failed to create subscription payment record.');
+    }
+  }
+
+  async updateSubscriptionPayment(
+    paymentId: string,
+    patch: Partial<{
+      subscriptionId: string | null;
+      status: PaymentStatus;
+      gatewayOrderId: string | null;
+      gatewayPaymentId: string | null;
+      gatewaySubscriptionRef: string | null;
+      failureReason: string | null;
+      metadata: Record<string, unknown>;
+      paidAt: string | null;
+    }>,
+  ): Promise<SubscriptionPaymentEntity | null> {
+    const [row] = await this.db
+      .update(subscriptionPayments)
+      .set({
+        ...(patch.subscriptionId !== undefined ? { subscriptionId: patch.subscriptionId } : {}),
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.gatewayOrderId !== undefined ? { gatewayOrderId: patch.gatewayOrderId } : {}),
+        ...(patch.gatewayPaymentId !== undefined ? { gatewayPaymentId: patch.gatewayPaymentId } : {}),
+        ...(patch.gatewaySubscriptionRef !== undefined
+          ? { gatewaySubscriptionRef: patch.gatewaySubscriptionRef }
+          : {}),
+        ...(patch.failureReason !== undefined ? { failureReason: patch.failureReason } : {}),
+        ...(patch.metadata !== undefined ? { metadata: patch.metadata } : {}),
+        ...(patch.paidAt !== undefined ? { paidAt: patch.paidAt ? new Date(patch.paidAt) : null } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(subscriptionPayments.id, paymentId))
+      .returning();
+    return row ? this.mapSubscriptionPayment(row) : null;
+  }
+
+  async getSubscriptionPaymentById(paymentId: string): Promise<SubscriptionPaymentEntity | null> {
+    const [row] = await this.db
+      .select()
+      .from(subscriptionPayments)
+      .where(eq(subscriptionPayments.id, paymentId))
+      .limit(1);
+    return row ? this.mapSubscriptionPayment(row) : null;
+  }
+
+  async findSubscriptionPaymentByGatewayOrderId(
+    provider: string,
+    gatewayOrderId: string,
+  ): Promise<SubscriptionPaymentEntity | null> {
+    const [row] = await this.db
+      .select()
+      .from(subscriptionPayments)
+      .where(
+        and(
+          eq(subscriptionPayments.gatewayProvider, provider),
+          eq(subscriptionPayments.gatewayOrderId, gatewayOrderId),
+        ),
+      )
+      .limit(1);
+    return row ? this.mapSubscriptionPayment(row) : null;
+  }
+
+  async findSubscriptionPaymentByGatewayPaymentId(
+    provider: string,
+    gatewayPaymentId: string,
+  ): Promise<SubscriptionPaymentEntity | null> {
+    const [row] = await this.db
+      .select()
+      .from(subscriptionPayments)
+      .where(
+        and(
+          eq(subscriptionPayments.gatewayProvider, provider),
+          eq(subscriptionPayments.gatewayPaymentId, gatewayPaymentId),
+        ),
+      )
+      .limit(1);
+    return row ? this.mapSubscriptionPayment(row) : null;
+  }
+
+  async findSubscriptionPaymentByIdempotencyKey(
+    userId: string,
+    idempotencyKey: string,
+  ): Promise<SubscriptionPaymentEntity | null> {
+    const [row] = await this.db
+      .select()
+      .from(subscriptionPayments)
+      .where(
+        and(
+          eq(subscriptionPayments.userId, userId),
+          eq(subscriptionPayments.idempotencyKey, idempotencyKey),
+        ),
+      )
+      .limit(1);
+    return row ? this.mapSubscriptionPayment(row) : null;
+  }
+
+  async listUserSubscriptionPayments(
+    userId: string,
+    limit: number,
+  ): Promise<SubscriptionPaymentEntity[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const rows = await this.db
+      .select()
+      .from(subscriptionPayments)
+      .where(eq(subscriptionPayments.userId, userId))
+      .orderBy(desc(subscriptionPayments.createdAt))
+      .limit(safeLimit);
+    return rows.map((r) => this.mapSubscriptionPayment(r));
+  }
+
+  async listAllSubscriptionPayments(options?: {
+    status?: PaymentStatus;
+    limit?: number;
+    offset?: number;
+  }): Promise<SubscriptionPaymentEntity[]> {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(options?.limit ?? 50)));
+    const safeOffset = Math.max(0, Math.floor(options?.offset ?? 0));
+    const rows = await this.db
+      .select()
+      .from(subscriptionPayments)
+      .where(options?.status ? eq(subscriptionPayments.status, options.status) : undefined)
+      .orderBy(desc(subscriptionPayments.createdAt))
+      .limit(safeLimit)
+      .offset(safeOffset);
+    return rows.map((r) => this.mapSubscriptionPayment(r));
+  }
+
+  async createSubscriptionInvoiceIfNew(input: {
+    invoiceNumber: string;
+    paymentId: string;
+    userId: string;
+    planCode: string;
+    billingCycle: 'MONTHLY' | 'ANNUAL';
+    subtotalInr: string;
+    taxInr: string;
+    totalInr: string;
+    status?: 'ISSUED' | 'VOID' | 'REFUNDED';
+  }): Promise<SubscriptionInvoiceEntity> {
+    const [existing] = await this.db
+      .select()
+      .from(subscriptionInvoices)
+      .where(eq(subscriptionInvoices.paymentId, input.paymentId))
+      .limit(1);
+    if (existing) return this.mapSubscriptionInvoice(existing);
+    try {
+      const [row] = await this.db
+        .insert(subscriptionInvoices)
+        .values({
+          invoiceNumber: input.invoiceNumber,
+          paymentId: input.paymentId,
+          userId: input.userId,
+          planCode: input.planCode,
+          billingInterval: input.billingCycle,
+          subtotalInr: input.subtotalInr,
+          taxInr: input.taxInr,
+          totalInr: input.totalInr,
+          currency: 'INR',
+          status: input.status ?? 'ISSUED',
+        })
+        .returning();
+      return this.mapSubscriptionInvoice(row);
+    } catch (error) {
+      const pgCode =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : null;
+      if (pgCode === '23505') {
+        const [dup] = await this.db
+          .select()
+          .from(subscriptionInvoices)
+          .where(eq(subscriptionInvoices.paymentId, input.paymentId))
+          .limit(1);
+        if (dup) return this.mapSubscriptionInvoice(dup);
+      }
+      mapPgError(error, 'Failed to create subscription invoice.');
+    }
+  }
+
+  async listUserSubscriptionInvoices(
+    userId: string,
+    limit: number,
+  ): Promise<SubscriptionInvoiceEntity[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const rows = await this.db
+      .select()
+      .from(subscriptionInvoices)
+      .where(eq(subscriptionInvoices.userId, userId))
+      .orderBy(desc(subscriptionInvoices.issuedAt))
+      .limit(safeLimit);
+    return rows.map((r) => this.mapSubscriptionInvoice(r));
+  }
+
+  async updateSubscriptionInvoiceStatus(
+    paymentId: string,
+    status: 'ISSUED' | 'VOID' | 'REFUNDED',
+  ): Promise<SubscriptionInvoiceEntity | null> {
+    const [row] = await this.db
+      .update(subscriptionInvoices)
+      .set({ status })
+      .where(eq(subscriptionInvoices.paymentId, paymentId))
+      .returning();
+    return row ? this.mapSubscriptionInvoice(row) : null;
+  }
+
+  async recordPaymentWebhookEventIfNew(input: {
+    providerId: string;
+    eventId: string;
+    eventType: string;
+    gatewayPaymentId: string | null;
+    gatewayOrderId: string | null;
+    signatureValid: boolean;
+    processingStatus: 'PROCESSED' | 'DUPLICATE_IGNORED' | 'FAILED' | 'REJECTED';
+    errorMessage?: string | null;
+    payloadSanitized: Record<string, unknown>;
+    processedAt?: string | null;
+  }): Promise<{ created: boolean; event: PaymentWebhookEventEntity }> {
+    const [existing] = await this.db
+      .select()
+      .from(paymentWebhookEvents)
+      .where(
+        and(
+          eq(paymentWebhookEvents.providerId, input.providerId),
+          eq(paymentWebhookEvents.eventId, input.eventId),
+        ),
+      )
+      .limit(1);
+    if (existing) {
+      return { created: false, event: this.mapPaymentWebhookEvent(existing) };
+    }
+    try {
+      const [row] = await this.db
+        .insert(paymentWebhookEvents)
+        .values({
+          providerId: input.providerId,
+          eventId: input.eventId,
+          eventType: input.eventType,
+          gatewayPaymentId: input.gatewayPaymentId,
+          gatewayOrderId: input.gatewayOrderId,
+          signatureValid: input.signatureValid,
+          processingStatus: input.processingStatus,
+          errorMessage: input.errorMessage ?? null,
+          payloadSanitized: input.payloadSanitized,
+          processedAt: input.processedAt ? new Date(input.processedAt) : null,
+        })
+        .returning();
+      return { created: true, event: this.mapPaymentWebhookEvent(row) };
+    } catch (error) {
+      const pgCode =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : null;
+      if (pgCode === '23505') {
+        const [dup] = await this.db
+          .select()
+          .from(paymentWebhookEvents)
+          .where(
+            and(
+              eq(paymentWebhookEvents.providerId, input.providerId),
+              eq(paymentWebhookEvents.eventId, input.eventId),
+            ),
+          )
+          .limit(1);
+        if (dup) return { created: false, event: this.mapPaymentWebhookEvent(dup) };
+      }
+      mapPgError(error, 'Failed to store payment webhook event.');
+    }
+  }
+
+  async updatePaymentWebhookEventStatus(
+    eventRowId: string,
+    patch: {
+      processingStatus: 'PROCESSED' | 'DUPLICATE_IGNORED' | 'FAILED' | 'REJECTED';
+      errorMessage?: string | null;
+      processedAt?: string | null;
+    },
+  ): Promise<PaymentWebhookEventEntity | null> {
+    const [row] = await this.db
+      .update(paymentWebhookEvents)
+      .set({
+        processingStatus: patch.processingStatus,
+        ...(patch.errorMessage !== undefined ? { errorMessage: patch.errorMessage } : {}),
+        ...(patch.processedAt !== undefined
+          ? { processedAt: patch.processedAt ? new Date(patch.processedAt) : null }
+          : {}),
+      })
+      .where(eq(paymentWebhookEvents.id, eventRowId))
+      .returning();
+    return row ? this.mapPaymentWebhookEvent(row) : null;
+  }
+
+  async listPaymentWebhookEvents(options?: {
+    status?: 'PROCESSED' | 'DUPLICATE_IGNORED' | 'FAILED' | 'REJECTED';
+    limit?: number;
+  }): Promise<PaymentWebhookEventEntity[]> {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(options?.limit ?? 50)));
+    const rows = await this.db
+      .select()
+      .from(paymentWebhookEvents)
+      .where(options?.status ? eq(paymentWebhookEvents.processingStatus, options.status) : undefined)
+      .orderBy(desc(paymentWebhookEvents.receivedAt))
+      .limit(safeLimit);
+    return rows.map((r) => this.mapPaymentWebhookEvent(r));
+  }
+
+  async createPaymentRefund(input: {
+    paymentId: string;
+    userId: string;
+    gatewayProvider: string;
+    gatewayRefundId: string | null;
+    amountInr: string;
+    amountPaise: number;
+    reason: string;
+    status: RefundStatus;
+    initiatedByUserId: string | null;
+    processedAt?: string | null;
+  }): Promise<PaymentRefundEntity> {
+    try {
+      const [row] = await this.db
+        .insert(paymentRefunds)
+        .values({
+          paymentId: input.paymentId,
+          userId: input.userId,
+          gatewayProvider: input.gatewayProvider,
+          gatewayRefundId: input.gatewayRefundId,
+          amountInr: input.amountInr,
+          amountPaise: input.amountPaise,
+          currency: 'INR',
+          reason: input.reason,
+          status: input.status,
+          initiatedByUserId: input.initiatedByUserId,
+          processedAt: input.processedAt ? new Date(input.processedAt) : null,
+        })
+        .returning();
+      return this.mapPaymentRefund(row);
+    } catch (error) {
+      mapPgError(error, 'Failed to create payment refund record.');
+    }
+  }
+
+  async updatePaymentRefund(
+    refundId: string,
+    patch: Partial<{
+      gatewayRefundId: string | null;
+      status: RefundStatus;
+      processedAt: string | null;
+    }>,
+  ): Promise<PaymentRefundEntity | null> {
+    const [row] = await this.db
+      .update(paymentRefunds)
+      .set({
+        ...(patch.gatewayRefundId !== undefined ? { gatewayRefundId: patch.gatewayRefundId } : {}),
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.processedAt !== undefined
+          ? { processedAt: patch.processedAt ? new Date(patch.processedAt) : null }
+          : {}),
+      })
+      .where(eq(paymentRefunds.id, refundId))
+      .returning();
+    return row ? this.mapPaymentRefund(row) : null;
+  }
+
+  async listPaymentRefunds(options?: {
+    userId?: string;
+    limit?: number;
+  }): Promise<PaymentRefundEntity[]> {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(options?.limit ?? 50)));
+    const rows = await this.db
+      .select()
+      .from(paymentRefunds)
+      .where(options?.userId ? eq(paymentRefunds.userId, options.userId) : undefined)
+      .orderBy(desc(paymentRefunds.createdAt))
+      .limit(safeLimit);
+    return rows.map((r) => this.mapPaymentRefund(r));
+  }
+
+  async listUserPrivacyConsents(userId: string): Promise<PrivacyConsentEntity[]> {
+    const rows = await this.db
+      .select()
+      .from(privacyConsents)
+      .where(eq(privacyConsents.userId, userId))
+      .orderBy(asc(privacyConsents.consentType));
+    return rows.map((r) => this.mapPrivacyConsent(r));
+  }
+
+  async upsertPrivacyConsent(input: {
+    userId: string;
+    consentType: PrivacyConsentType;
+    consentVersion: string;
+    granted: boolean;
+    source: string;
+    ipAddress: string;
+  }): Promise<PrivacyConsentEntity> {
+    const now = new Date();
+    const [row] = await this.db
+      .insert(privacyConsents)
+      .values({
+        userId: input.userId,
+        consentType: input.consentType,
+        consentVersion: input.consentVersion,
+        granted: input.granted,
+        source: input.source,
+        ipAddress: input.ipAddress,
+        grantedAt: input.granted ? now : null,
+        revokedAt: input.granted ? null : now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [privacyConsents.userId, privacyConsents.consentType],
+        set: {
+          consentVersion: input.consentVersion,
+          granted: input.granted,
+          source: input.source,
+          ipAddress: input.ipAddress,
+          grantedAt: input.granted ? now : null,
+          revokedAt: input.granted ? null : now,
+          updatedAt: now,
+        },
+      })
+      .returning();
+    return this.mapPrivacyConsent(row);
+  }
+
+  async listAuditLogs(limit: number, actionPrefix?: string): Promise<AuditLogEntity[]> {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const rows = await this.db
+      .select()
+      .from(auditLogs)
+      .where(actionPrefix ? like(auditLogs.action, `${actionPrefix}%`) : undefined)
+      .orderBy(desc(auditLogs.createdAt))
+      .limit(safeLimit);
+    return rows.map((r) => ({
+      id: r.id,
+      actorUserId: r.actorUserId,
+      action: r.action,
+      resourceType: r.resourceType,
+      resourceId: r.resourceId,
+      ipAddress: r.ipAddress,
+      outcome: r.outcome as 'SUCCESS' | 'DENIED' | 'ERROR',
+      metadata: r.metadata ?? {},
+      createdAt: toRequiredIso(r.createdAt),
+    }));
+  }
+
+  async listAllUserSubscriptions(limit: number): Promise<UserSubscriptionEntity[]> {
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    const rows = await this.db
+      .select()
+      .from(userSubscriptions)
+      .orderBy(desc(userSubscriptions.updatedAt))
+      .limit(safeLimit);
+    return rows.map((r) => this.mapSubscription(r));
+  }
+
+  async deleteUserAccountData(userId: string): Promise<boolean> {
+    const [deleted] = await this.db
+      .delete(users)
+      .where(eq(users.id, userId))
+      .returning({ id: users.id });
+    return Boolean(deleted);
   }
 }

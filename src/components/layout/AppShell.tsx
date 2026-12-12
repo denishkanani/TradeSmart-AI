@@ -247,7 +247,9 @@ export function AppShell({
   const renderSidebarNav = (collapsed: boolean) => (
     <nav aria-label="Primary platform navigation" className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
       {(['markets', 'portfolio', 'system'] as NavGroup[]).map((group) => {
-        const groupItems = NAVIGATION_ITEMS.filter((item) => item.group === group);
+        const groupItems = NAVIGATION_ITEMS.filter(
+          (item) => item.group === group && (!item.adminOnly || (isAuthenticated && user?.role === 'ADMIN')),
+        );
         return (
           <div key={group} className="space-y-1">
             {!collapsed && (
@@ -263,7 +265,7 @@ export function AppShell({
                   icon={ICON_MAP[item.iconName]}
                   active={activeRoute === item.id}
                   collapsed={collapsed}
-                  phaseHint={item.tierAccess === 'PAID' ? 'PRO' : undefined}
+                  phaseHint={item.adminOnly ? 'ADMIN' : item.tierAccess === 'PAID' ? 'PRO' : undefined}
                   onClick={() => handleNavClick(item.id)}
                 />
               ))}
@@ -271,6 +273,23 @@ export function AppShell({
           </div>
         );
       })}
+      {isAuthenticated && user?.role === 'ADMIN' && (
+        <div className="space-y-1 border-t border-[var(--ts-border-subtle)] pt-3">
+          {!collapsed && (
+            <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--ts-text-subtle)]">
+              Administration
+            </p>
+          )}
+          <NavigationItem
+            label="Admin Monitoring"
+            icon={<ShieldAlert className="h-4 w-4" aria-hidden="true" />}
+            active={activeRoute === 'admin-monitoring'}
+            collapsed={collapsed}
+            phaseHint="ADMIN"
+            onClick={() => handleNavClick('admin-monitoring')}
+          />
+        </div>
+      )}
     </nav>
   );
 
@@ -468,6 +487,16 @@ export function AppShell({
                           description: 'Server-verified Free/Paid status',
                           onSelect: () => onNavigate('plans-pricing'),
                         },
+                        ...(user.role === 'ADMIN'
+                          ? [
+                              {
+                                id: 'admin-monitoring',
+                                label: 'Admin Monitoring',
+                                description: 'Redis, payments, webhooks & compliance gate',
+                                onSelect: () => onNavigate('admin-monitoring'),
+                              },
+                            ]
+                          : []),
                         {
                           id: 'legal',
                           label: 'Legal & Risk Disclosures',

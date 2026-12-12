@@ -11,6 +11,7 @@ import type { PersistenceRepository } from '../db/repository.types';
 import { createAuthGuard, type AuthenticatedRequest } from '../middleware/authGuard';
 import { HttpApiError } from '../middleware/errorHandler';
 import { createRateLimiterMiddleware } from '../middleware/rateLimiter';
+import type { RateLimitTelemetryRecorder } from '../middleware/rateLimiter';
 import type { SubscriptionTier } from '../models/entities';
 import {
   validateBoundedLimitQuery,
@@ -20,6 +21,8 @@ import {
 import { createSuccessResponse } from '../schemas/common.schema';
 import { mapAiErrorToHttp } from '../services/ai/ai.errors';
 import type { AiIntelligenceService } from '../services/ai/ai.service';
+import type { DistributedCacheService } from '../services/cache/cache.service';
+import type { ComplianceService } from '../services/compliance/compliance.service';
 import { EntitlementService } from '../services/subscription/entitlement.service';
 
 export function createAiRouter(
@@ -27,6 +30,11 @@ export function createAiRouter(
   authService: AuthService,
   repository: PersistenceRepository,
   aiService: AiIntelligenceService,
+  options: {
+    complianceService?: ComplianceService;
+    distributedCache?: DistributedCacheService;
+    rateLimitTelemetry?: RateLimitTelemetryRecorder;
+  } = {},
 ): Router {
   const router = Router();
   const authGuard = createAuthGuard(authService);
@@ -36,6 +44,10 @@ export function createAiRouter(
   const aiGenerationLimiter = createRateLimiterMiddleware({
     windowMs: env.rateLimit.windowMs,
     maxRequests: Math.max(4, Math.min(25, Math.floor(env.rateLimit.maxRequests * 0.25))),
+    policyName: 'default',
+    keyScope: 'userOrIp',
+    distributedCache: options.distributedCache,
+    telemetry: options.rateLimitTelemetry,
   });
 
   async function resolveOptionalVerifiedAuth(
@@ -71,6 +83,7 @@ export function createAiRouter(
     authGuard,
     async (req: AuthenticatedRequest, res, next) => {
       try {
+        options.complianceService?.assertFeatureGateAllowed('AI_RESEARCH_FEATURES');
         const validated = validateStockResearchRequest(req.body);
         const report = await aiService.generateStockResearch({
           userId: req.auth!.userId,

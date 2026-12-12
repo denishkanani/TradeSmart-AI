@@ -5,6 +5,7 @@
  */
 
 import crypto from 'node:crypto';
+import { assertSafeExternalUrl } from './security';
 
 export type RuntimeEnvironment = 'development' | 'test' | 'production';
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -48,7 +49,11 @@ export interface AppEnvConfig {
   };
   redis: {
     configured: boolean;
+    enabled: boolean;
     url: string | null;
+    connectTimeoutMs: number;
+    defaultTtlSeconds: number;
+    keyPrefix: string;
   };
   auth: {
     configured: boolean;
@@ -121,6 +126,38 @@ export interface AppEnvConfig {
     };
     paymentGatewayProvider: string;
     paymentGatewayConfigured: boolean;
+    razorpay: {
+      keyId: string | null;
+      keySecret: string | null;
+      webhookSecret: string | null;
+      baseUrl: string;
+    };
+    cashfree: {
+      appId: string | null;
+      secretKey: string | null;
+      webhookSecret: string | null;
+      baseUrl: string;
+      env: 'sandbox' | 'production';
+    };
+    generic: {
+      publicKey: string | null;
+      secretKey: string | null;
+      webhookSecret: string | null;
+      baseUrl: string | null;
+    };
+  };
+  compliance: {
+    gateEnabled: boolean;
+    legalReviewCompleted: boolean;
+    marketDataLicenseVerified: boolean;
+    applicableRegistrationVerified: boolean;
+    dataRetentionDays: number;
+    grievanceOfficer: {
+      name: string | null;
+      email: string | null;
+      phone: string | null;
+      address: string | null;
+    };
   };
   risk: {
     volLowMaxPct: number;
@@ -293,15 +330,9 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
   const genericVendorApiSecret = normalizeOptionalSecret(source.MARKET_DATA_API_SECRET);
   const marketDataBaseUrl = normalizeOptionalSecret(source.MARKET_DATA_BASE_URL);
   if (marketDataBaseUrl) {
-    let parsedUrl: URL;
-    try {
-      parsedUrl = new URL(marketDataBaseUrl);
-    } catch {
-      throw new Error('MARKET_DATA_BASE_URL must be a valid http or https URL.');
-    }
-    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-      throw new Error('MARKET_DATA_BASE_URL must use http:// or https:// protocol.');
-    }
+    assertSafeExternalUrl(marketDataBaseUrl, 'MARKET_DATA_BASE_URL', {
+      allowLocalhost: nodeEnv !== 'production',
+    });
   }
 
   const explicitFeedModeRaw = normalizeOptionalSecret(source.MARKET_DATA_FEED_MODE)?.toUpperCase() ?? null;
@@ -309,11 +340,59 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
     throw new Error(`Unsupported MARKET_DATA_FEED_MODE: "${explicitFeedModeRaw}".`);
   }
 
-  const razorpayConfigured = Boolean(
-    normalizeOptionalSecret(source.RAZORPAY_KEY_ID) &&
-      normalizeOptionalSecret(source.RAZORPAY_KEY_SECRET) &&
-      normalizeOptionalSecret(source.RAZORPAY_WEBHOOK_SECRET),
+  const paymentGatewayProviderRaw =
+    (source.PAYMENT_PROVIDER?.trim() || source.PAYMENT_GATEWAY_PROVIDER?.trim() || 'unconfigured').toLowerCase();
+  const paymentGatewayProvider =
+    paymentGatewayProviderRaw === 'razorpay' ||
+    paymentGatewayProviderRaw === 'cashfree' ||
+    paymentGatewayProviderRaw === 'generic'
+      ? paymentGatewayProviderRaw
+      : 'unconfigured';
+
+  const razorpayKeyId = normalizeOptionalSecret(source.RAZORPAY_KEY_ID);
+  const razorpayKeySecret = normalizeOptionalSecret(source.RAZORPAY_KEY_SECRET);
+  const razorpayWebhookSecret = normalizeOptionalSecret(source.RAZORPAY_WEBHOOK_SECRET);
+  const razorpayBaseUrl = assertSafeExternalUrl(
+    normalizeOptionalSecret(source.RAZORPAY_BASE_URL) ?? 'https://api.razorpay.com/v1',
+    'RAZORPAY_BASE_URL',
+    { allowLocalhost: nodeEnv !== 'production' },
   );
+  const razorpayConfigured = Boolean(razorpayKeyId && razorpayKeySecret && razorpayWebhookSecret);
+
+  const cashfreeAppId = normalizeOptionalSecret(source.CASHFREE_APP_ID);
+  const cashfreeSecretKey = normalizeOptionalSecret(source.CASHFREE_SECRET_KEY);
+  const cashfreeWebhookSecret =
+    normalizeOptionalSecret(source.CASHFREE_WEBHOOK_SECRET) ?? cashfreeSecretKey;
+  const cashfreeEnv: 'sandbox' | 'production' =
+    source.CASHFREE_ENV?.trim().toLowerCase() === 'production' ? 'production' : 'sandbox';
+  const cashfreeBaseUrl = assertSafeExternalUrl(
+    normalizeOptionalSecret(source.CASHFREE_BASE_URL) ??
+      (cashfreeEnv === 'production' ? 'https://api.cashfree.com/pg' : 'https://sandbox.cashfree.com/pg'),
+    'CASHFREE_BASE_URL',
+    { allowLocalhost: nodeEnv !== 'production' },
+  );
+  const cashfreeConfigured = Boolean(cashfreeAppId && cashfreeSecretKey && cashfreeWebhookSecret);
+
+  const genericPaymentPublicKey = normalizeOptionalSecret(source.PAYMENT_PUBLIC_KEY);
+  const genericPaymentSecretKey = normalizeOptionalSecret(source.PAYMENT_SECRET_KEY);
+  const genericPaymentWebhookSecret = normalizeOptionalSecret(source.PAYMENT_WEBHOOK_SECRET);
+  const genericPaymentBaseUrl = normalizeOptionalSecret(source.PAYMENT_BASE_URL);
+  if (genericPaymentBaseUrl) {
+    assertSafeExternalUrl(genericPaymentBaseUrl, 'PAYMENT_BASE_URL', {
+      allowLocalhost: nodeEnv !== 'production',
+    });
+  }
+  const genericPaymentConfigured = Boolean(
+    genericPaymentPublicKey && genericPaymentSecretKey && genericPaymentWebhookSecret,
+  );
+
+  const paymentGatewayConfigured =
+    (paymentGatewayProvider === 'razorpay' && razorpayConfigured) ||
+    (paymentGatewayProvider === 'cashfree' && cashfreeConfigured) ||
+    (paymentGatewayProvider === 'generic' && genericPaymentConfigured);
+
+  const redisEnabledFlag = source.REDIS_ENABLED !== 'false';
+  const redisConfigured = Boolean(redisUrl && redisEnabledFlag);
 
   const whatsappProviderRaw = source.WHATSAPP_PROVIDER?.trim().toLowerCase() || 'unconfigured';
   const whatsappProvider: 'meta-cloud' | 'unconfigured' =
@@ -384,8 +463,12 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
       sslMode: source.DB_SSL_MODE?.trim() || 'prefer',
     },
     redis: {
-      configured: Boolean(redisUrl),
+      configured: redisConfigured,
+      enabled: redisEnabledFlag,
       url: redisUrl,
+      connectTimeoutMs: parsePositiveInt(source.REDIS_CONNECT_TIMEOUT_MS, 2500, 200, 30_000),
+      defaultTtlSeconds: parsePositiveInt(source.REDIS_DEFAULT_TTL_SECONDS, 60, 5, 86_400),
+      keyPrefix: source.REDIS_KEY_PREFIX?.trim() || 'tradesmart:',
     },
     auth: {
       configured: Boolean(jwtAccessSecret && jwtRefreshSecret),
@@ -474,8 +557,40 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
         ),
         paidMaxAlerts: parsePositiveInt(source.SUBSCRIPTION_PAID_MAX_ALERTS, 100, 1, 2000),
       },
-      paymentGatewayProvider: source.PAYMENT_GATEWAY_PROVIDER?.trim() || 'unconfigured',
-      paymentGatewayConfigured: razorpayConfigured,
+      paymentGatewayProvider,
+      paymentGatewayConfigured,
+      razorpay: {
+        keyId: razorpayKeyId,
+        keySecret: razorpayKeySecret,
+        webhookSecret: razorpayWebhookSecret,
+        baseUrl: razorpayBaseUrl,
+      },
+      cashfree: {
+        appId: cashfreeAppId,
+        secretKey: cashfreeSecretKey,
+        webhookSecret: cashfreeWebhookSecret,
+        baseUrl: cashfreeBaseUrl,
+        env: cashfreeEnv,
+      },
+      generic: {
+        publicKey: genericPaymentPublicKey,
+        secretKey: genericPaymentSecretKey,
+        webhookSecret: genericPaymentWebhookSecret,
+        baseUrl: genericPaymentBaseUrl,
+      },
+    },
+    compliance: {
+      gateEnabled: source.COMPLIANCE_GATE_ENABLED === 'true',
+      legalReviewCompleted: source.LEGAL_REVIEW_COMPLETED === 'true',
+      marketDataLicenseVerified: source.MARKET_DATA_LICENSE_VERIFIED === 'true',
+      applicableRegistrationVerified: source.APPLICABLE_REGISTRATION_VERIFIED === 'true',
+      dataRetentionDays: parsePositiveInt(source.DATA_RETENTION_DAYS, 365, 30, 3650),
+      grievanceOfficer: {
+        name: normalizeOptionalSecret(source.GRIEVANCE_OFFICER_NAME),
+        email: normalizeOptionalSecret(source.GRIEVANCE_OFFICER_EMAIL),
+        phone: normalizeOptionalSecret(source.GRIEVANCE_OFFICER_PHONE),
+        address: normalizeOptionalSecret(source.GRIEVANCE_OFFICER_ADDRESS),
+      },
     },
     risk: {
       volLowMaxPct: parseBoundedNumber(source.RISK_VOL_LOW_MAX, 15, 1, 100),
@@ -558,12 +673,28 @@ export function getSafeConfigSummary(config: AppEnvConfig) {
         configured: config.news.configured,
       },
       postgresql: { configured: config.database.configured },
-      redisCache: { configured: config.redis.configured, fallback: 'in-memory-ttl' },
+      redisCache: {
+        configured: config.redis.configured,
+        enabled: config.redis.enabled,
+        keyPrefix: config.redis.keyPrefix,
+        defaultTtlSeconds: config.redis.defaultTtlSeconds,
+        fallback: 'in-memory-ttl',
+      },
       authentication: { configured: config.auth.configured },
       emailDelivery: { provider: config.email.provider, configured: config.email.configured },
       subscriptionBilling: {
         provider: config.subscription.paymentGatewayProvider,
         configured: config.subscription.paymentGatewayConfigured,
+        pricingConfigured:
+          config.subscription.paidMonthlyPriceInr !== null ||
+          config.subscription.paidAnnualPriceInr !== null,
+      },
+      complianceGate: {
+        enabled: config.compliance.gateEnabled,
+        legalReviewCompleted: config.compliance.legalReviewCompleted,
+        marketDataLicenseVerified: config.compliance.marketDataLicenseVerified,
+        applicableRegistrationVerified: config.compliance.applicableRegistrationVerified,
+        dataRetentionDays: config.compliance.dataRetentionDays,
       },
     },
     marketData: {
@@ -602,4 +733,74 @@ export function getSafeConfigSummary(config: AppEnvConfig) {
       notificationRetentionDays: config.notifications.retentionDays,
     },
   };
+}
+
+export interface ProductionConfigValidationResult {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
+/**
+ * Validates mandatory security and infrastructure configuration required for production startup.
+ * Fails safely when critical production secrets or constraints are missing or insecure.
+ */
+export function validateProductionConfig(config: AppEnvConfig): ProductionConfigValidationResult {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  if (!config.auth.jwtAccessSecret || config.auth.jwtAccessSecret.length < 32) {
+    errors.push('JWT_ACCESS_SECRET must be explicitly configured with at least 32 characters in production.');
+  }
+  if (!config.auth.jwtRefreshSecret || config.auth.jwtRefreshSecret.length < 32) {
+    errors.push('JWT_REFRESH_SECRET must be explicitly configured with at least 32 characters in production.');
+  }
+  if (
+    config.auth.jwtAccessSecret &&
+    config.auth.jwtRefreshSecret &&
+    config.auth.jwtAccessSecret === config.auth.jwtRefreshSecret
+  ) {
+    errors.push('JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct values.');
+  }
+  if (!config.database.configured || !config.database.url) {
+    errors.push('DATABASE_URL is mandatory in production so user data and sessions persist durably.');
+  }
+  if (config.corsAllowedOrigins.some((o) => o === '*' || o.includes('*'))) {
+    errors.push('CORS_ALLOWED_ORIGINS must not contain wildcard (*) entries in production.');
+  }
+  if (config.marketData.allowMockEndpoints || config.marketData.activeProviderId === 'mock-deterministic') {
+    errors.push('Mock market data provider cannot be enabled on production endpoints (MARKET_DATA_ALLOW_MOCK_ENDPOINTS must be false).');
+  }
+  if (config.subscription.paymentGatewayProvider !== 'unconfigured' && !config.subscription.paymentGatewayConfigured) {
+    errors.push(`PAYMENT_PROVIDER="${config.subscription.paymentGatewayProvider}" is selected, but its API keys/webhook secret are incomplete.`);
+  }
+
+  if (!config.redis.configured) {
+    warnings.push('REDIS_URL is not configured; distributed cache and rate limiting fall back to single-instance memory.');
+  }
+  if (!config.compliance.gateEnabled) {
+    warnings.push('COMPLIANCE_GATE_ENABLED is false; pre-launch regulatory verification gating is disabled.');
+  }
+  if (config.appOrigin.startsWith('http://') && !config.appOrigin.includes('localhost') && !config.appOrigin.includes('127.0.0.1')) {
+    warnings.push('APP_ORIGIN uses http:// in production; HTTPS TLS termination is strongly recommended.');
+  }
+  if (!config.compliance.grievanceOfficer.name || !config.compliance.grievanceOfficer.email) {
+    warnings.push('GRIEVANCE_OFFICER_NAME and GRIEVANCE_OFFICER_EMAIL should be configured before public launch.');
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    warnings,
+  };
+}
+
+export function assertProductionStartupConfig(config: AppEnvConfig): void {
+  const result = validateProductionConfig(config);
+  for (const warning of result.warnings) {
+    console.warn(`[Production Config Warning] ${warning}`);
+  }
+  if (!result.valid) {
+    throw new Error(`Invalid production configuration:\n- ${result.errors.join('\n- ')}`);
+  }
 }

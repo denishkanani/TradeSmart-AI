@@ -18,6 +18,7 @@ export type NavRouteId =
   | 'notifications'
   | 'settings'
   | 'legal-trust'
+  | 'admin-monitoring'
   | 'help-support';
 
 export type NavGroup = 'markets' | 'portfolio' | 'system';
@@ -30,6 +31,7 @@ export interface NavItemDefinition {
   tierAccess: TierAccessLabel;
   targetPhase: string;
   description: string;
+  adminOnly?: boolean;
   iconName:
     | 'LayoutDashboard'
     | 'Activity'

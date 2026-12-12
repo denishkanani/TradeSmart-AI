@@ -3,27 +3,78 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { NAVIGATION_ITEMS, type NavRouteId } from './config/navigation';
 import type { ExchangeCode, SubscriptionTier } from './types/foundation';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AppShell } from './components/layout/AppShell';
+import { ErrorBoundary } from './components/feedback/ErrorBoundary';
 import { LandingPage } from './pages/LandingPage';
-import { MainDashboardPage } from './pages/MainDashboardPage';
-import { OverviewDesignSystemPage } from './pages/OverviewDesignSystemPage';
-import { ModulePlaceholderPage } from './pages/ModulePlaceholderPage';
-import { PlansUpgradePage } from './pages/PlansUpgradePage';
-import { LegalDisclosuresPage } from './pages/LegalDisclosuresPage';
-import { AuthPages, type AuthViewMode } from './pages/AuthPages';
-import { AccountSecurityPage } from './pages/AccountSecurityPage';
-import { WatchlistsPage } from './pages/WatchlistsPage';
-import { PortfolioTrackerPage } from './pages/PortfolioTrackerPage';
-import { StockChartsPage } from './pages/StockChartsPage';
-import { StockScreenerPage, type ScreenerTabMode } from './pages/StockScreenerPage';
-import { AiIntelligencePage } from './pages/AiIntelligencePage';
-import { RiskAnalysisPage } from './pages/RiskAnalysisPage';
-import { MarketReportsPage } from './pages/MarketReportsPage';
-import { NotificationsPage } from './pages/NotificationsPage';
+import type { AuthViewMode } from './pages/AuthPages';
+import type { ScreenerTabMode } from './pages/StockScreenerPage';
+
+const MainDashboardPage = lazy(() =>
+  import('./pages/MainDashboardPage').then((m) => ({ default: m.MainDashboardPage })),
+);
+const OverviewDesignSystemPage = lazy(() =>
+  import('./pages/OverviewDesignSystemPage').then((m) => ({
+    default: m.OverviewDesignSystemPage,
+  })),
+);
+const ModulePlaceholderPage = lazy(() =>
+  import('./pages/ModulePlaceholderPage').then((m) => ({ default: m.ModulePlaceholderPage })),
+);
+const PlansUpgradePage = lazy(() =>
+  import('./pages/PlansUpgradePage').then((m) => ({ default: m.PlansUpgradePage })),
+);
+const LegalDisclosuresPage = lazy(() =>
+  import('./pages/LegalDisclosuresPage').then((m) => ({ default: m.LegalDisclosuresPage })),
+);
+const AuthPages = lazy(() =>
+  import('./pages/AuthPages').then((m) => ({ default: m.AuthPages })),
+);
+const AccountSecurityPage = lazy(() =>
+  import('./pages/AccountSecurityPage').then((m) => ({ default: m.AccountSecurityPage })),
+);
+const WatchlistsPage = lazy(() =>
+  import('./pages/WatchlistsPage').then((m) => ({ default: m.WatchlistsPage })),
+);
+const PortfolioTrackerPage = lazy(() =>
+  import('./pages/PortfolioTrackerPage').then((m) => ({ default: m.PortfolioTrackerPage })),
+);
+const StockChartsPage = lazy(() =>
+  import('./pages/StockChartsPage').then((m) => ({ default: m.StockChartsPage })),
+);
+const StockScreenerPage = lazy(() =>
+  import('./pages/StockScreenerPage').then((m) => ({ default: m.StockScreenerPage })),
+);
+const AiIntelligencePage = lazy(() =>
+  import('./pages/AiIntelligencePage').then((m) => ({ default: m.AiIntelligencePage })),
+);
+const RiskAnalysisPage = lazy(() =>
+  import('./pages/RiskAnalysisPage').then((m) => ({ default: m.RiskAnalysisPage })),
+);
+const MarketReportsPage = lazy(() =>
+  import('./pages/MarketReportsPage').then((m) => ({ default: m.MarketReportsPage })),
+);
+const NotificationsPage = lazy(() =>
+  import('./pages/NotificationsPage').then((m) => ({ default: m.NotificationsPage })),
+);
+const AdminMonitoringPage = lazy(() =>
+  import('./pages/AdminMonitoringPage').then((m) => ({ default: m.AdminMonitoringPage })),
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex min-h-[260px] items-center justify-center rounded-2xl border border-slate-800/80 bg-[#0d1526]/60 p-8 text-sm text-slate-300"
+    >
+      Loading workspace module…
+    </div>
+  );
+}
 
 type AppRoute =
   | 'landing'
@@ -58,6 +109,7 @@ function resolveRouteFromHash(): AppRoute {
     return raw;
   }
   if (raw === 'daily-reports') return 'market-reports';
+  if (raw === 'admin-monitoring') return 'admin-monitoring';
   return NAVIGATION_ITEMS.some((item) => item.id === raw) ? (raw as NavRouteId) : 'landing';
 }
 
@@ -175,11 +227,15 @@ function TradeSmartRouter() {
     activeRoute === 'reset-password'
   ) {
     return (
-      <AuthPages
-        mode={activeRoute}
-        onNavigateAuth={(mode) => navigateTo(mode)}
-        onNavigateApp={(route) => navigateTo(route)}
-      />
+      <ErrorBoundary fallbackTitle="Authentication view error">
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <AuthPages
+            mode={activeRoute}
+            onNavigateAuth={(mode) => navigateTo(mode)}
+            onNavigateApp={(route) => navigateTo(route)}
+          />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
 
@@ -206,7 +262,9 @@ function TradeSmartRouter() {
       previewTier={effectiveTier}
       onChangePreviewTier={setPreviewTier}
     >
-      {activeRoute === 'overview' && (
+      <ErrorBoundary>
+        <Suspense fallback={<RouteLoadingFallback />}>
+          {activeRoute === 'overview' && (
         <MainDashboardPage
           previewTier={effectiveTier}
           globalSearch={globalSearch}
@@ -301,6 +359,7 @@ function TradeSmartRouter() {
       {activeRoute === 'legal-trust' && (
         <LegalDisclosuresPage onNavigate={(route) => navigateTo(route)} />
       )}
+      {activeRoute === 'admin-monitoring' && <AdminMonitoringPage />}
       {activeRoute !== 'overview' &&
         activeRoute !== 'design-system' &&
         activeRoute !== 'account-security' &&
@@ -314,13 +373,16 @@ function TradeSmartRouter() {
         activeRoute !== 'market-reports' &&
         activeRoute !== 'notifications' &&
         activeRoute !== 'plans-pricing' &&
-        activeRoute !== 'legal-trust' && (
+        activeRoute !== 'legal-trust' &&
+        activeRoute !== 'admin-monitoring' && (
           <ModulePlaceholderPage
             item={activeNavItem}
             previewTier={effectiveTier}
             onNavigate={(route) => navigateTo(route)}
           />
         )}
+        </Suspense>
+      </ErrorBoundary>
     </AppShell>
   );
 }

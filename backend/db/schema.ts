@@ -141,6 +141,32 @@ export const templateApprovalStatusEnum = pgEnum('whatsapp_template_approval_sta
   'DISABLED',
 ]);
 
+// Phase 12 Enums: Subscription Payments, Invoices, Refunds, Webhooks & DPDP Privacy Consents
+export const paymentStatusEnum = pgEnum('payment_status', [
+  'PENDING',
+  'AUTHORIZED',
+  'CAPTURED',
+  'SUCCEEDED',
+  'FAILED',
+  'REFUNDED',
+  'PARTIALLY_REFUNDED',
+]);
+export const refundStatusEnum = pgEnum('refund_status', ['PENDING', 'PROCESSED', 'FAILED']);
+export const invoiceStatusEnum = pgEnum('invoice_status', ['ISSUED', 'VOID', 'REFUNDED']);
+export const paymentWebhookStatusEnum = pgEnum('payment_webhook_status', [
+  'PROCESSED',
+  'DUPLICATE_IGNORED',
+  'FAILED',
+  'REJECTED',
+]);
+export const privacyConsentTypeEnum = pgEnum('privacy_consent_type', [
+  'TERMS_OF_SERVICE',
+  'PRIVACY_POLICY',
+  'SUBSCRIPTION_BILLING_TERMS',
+  'MARKET_INTELLIGENCE_DISCLAIMER',
+  'WHATSAPP_ALERTS',
+]);
+
 export const users = pgTable(
   'users',
   {
@@ -803,5 +829,152 @@ export const notificationWebhookEvents = pgTable(
       table.eventId,
     ),
     index('notification_webhook_events_msg_idx').on(table.providerMessageId),
+  ],
+);
+
+// Phase 12: Subscription Payments, Invoices, Webhook Events, Refunds & Privacy Consents
+export const subscriptionPayments = pgTable(
+  'subscription_payments',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    subscriptionId: uuid('subscription_id').references(() => userSubscriptions.id, { onDelete: 'set null' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    purpose: varchar('purpose', { length: 48 }).notNull().default('PLATFORM_SUBSCRIPTION_FEE'),
+    planCode: varchar('plan_code', { length: 64 }).notNull(),
+    billingInterval: billingIntervalEnum('billing_interval').notNull(),
+    amountInr: numeric('amount_inr', { precision: 18, scale: 2 }).notNull(),
+    amountPaise: integer('amount_paise').notNull(),
+    currency: varchar('currency', { length: 8 }).notNull().default('INR'),
+    status: paymentStatusEnum('status').notNull().default('PENDING'),
+    gatewayProvider: varchar('gateway_provider', { length: 64 }).notNull(),
+    gatewayOrderId: varchar('gateway_order_id', { length: 128 }),
+    gatewayPaymentId: varchar('gateway_payment_id', { length: 128 }),
+    gatewaySubscriptionRef: varchar('gateway_subscription_ref', { length: 128 }),
+    idempotencyKey: varchar('idempotency_key', { length: 160 }),
+    failureReason: varchar('failure_reason', { length: 400 }),
+    metadata: jsonb('metadata')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    paidAt: timestamp('paid_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('subscription_payments_user_created_idx').on(table.userId, table.createdAt),
+    index('subscription_payments_status_idx').on(table.status),
+    uniqueIndex('subscription_payments_gateway_order_idx').on(table.gatewayProvider, table.gatewayOrderId),
+    uniqueIndex('subscription_payments_gateway_payment_idx').on(table.gatewayProvider, table.gatewayPaymentId),
+    uniqueIndex('subscription_payments_user_idempotency_idx').on(table.userId, table.idempotencyKey),
+    check('subscription_payments_amount_positive', sql`${table.amountPaise} > 0`),
+    check('subscription_payments_purpose_sub_only', sql`${table.purpose} = 'PLATFORM_SUBSCRIPTION_FEE'`),
+    check('subscription_payments_currency_inr', sql`${table.currency} = 'INR'`),
+  ],
+);
+
+export const subscriptionInvoices = pgTable(
+  'subscription_invoices',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    invoiceNumber: varchar('invoice_number', { length: 64 }).notNull(),
+    paymentId: uuid('payment_id')
+      .notNull()
+      .references(() => subscriptionPayments.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    planCode: varchar('plan_code', { length: 64 }).notNull(),
+    billingInterval: billingIntervalEnum('billing_interval').notNull(),
+    subtotalInr: numeric('subtotal_inr', { precision: 18, scale: 2 }).notNull(),
+    taxInr: numeric('tax_inr', { precision: 18, scale: 2 }).notNull().default('0.00'),
+    totalInr: numeric('total_inr', { precision: 18, scale: 2 }).notNull(),
+    currency: varchar('currency', { length: 8 }).notNull().default('INR'),
+    status: invoiceStatusEnum('status').notNull().default('ISSUED'),
+    issuedAt: timestamp('issued_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('subscription_invoices_number_idx').on(table.invoiceNumber),
+    uniqueIndex('subscription_invoices_payment_unique_idx').on(table.paymentId),
+    index('subscription_invoices_user_issued_idx').on(table.userId, table.issuedAt),
+  ],
+);
+
+export const paymentWebhookEvents = pgTable(
+  'payment_webhook_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    providerId: varchar('provider_id', { length: 64 }).notNull(),
+    eventId: varchar('event_id', { length: 180 }).notNull(),
+    eventType: varchar('event_type', { length: 80 }).notNull(),
+    gatewayPaymentId: varchar('gateway_payment_id', { length: 128 }),
+    gatewayOrderId: varchar('gateway_order_id', { length: 128 }),
+    signatureValid: boolean('signature_valid').notNull(),
+    processingStatus: paymentWebhookStatusEnum('processing_status').notNull(),
+    errorMessage: varchar('error_message', { length: 500 }),
+    payloadSanitized: jsonb('payload_sanitized')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    receivedAt: timestamp('received_at', { withTimezone: true }).defaultNow().notNull(),
+    processedAt: timestamp('processed_at', { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex('payment_webhook_events_provider_event_idx').on(table.providerId, table.eventId),
+    index('payment_webhook_events_status_idx').on(table.processingStatus, table.receivedAt),
+    index('payment_webhook_events_payment_idx').on(table.gatewayPaymentId),
+  ],
+);
+
+export const paymentRefunds = pgTable(
+  'payment_refunds',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    paymentId: uuid('payment_id')
+      .notNull()
+      .references(() => subscriptionPayments.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    gatewayProvider: varchar('gateway_provider', { length: 64 }).notNull(),
+    gatewayRefundId: varchar('gateway_refund_id', { length: 128 }),
+    amountInr: numeric('amount_inr', { precision: 18, scale: 2 }).notNull(),
+    amountPaise: integer('amount_paise').notNull(),
+    currency: varchar('currency', { length: 8 }).notNull().default('INR'),
+    reason: varchar('reason', { length: 300 }).notNull(),
+    status: refundStatusEnum('status').notNull().default('PENDING'),
+    initiatedByUserId: uuid('initiated_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    processedAt: timestamp('processed_at', { withTimezone: true }),
+  },
+  (table) => [
+    index('payment_refunds_payment_idx').on(table.paymentId),
+    index('payment_refunds_user_idx').on(table.userId),
+    uniqueIndex('payment_refunds_gateway_id_idx').on(table.gatewayProvider, table.gatewayRefundId),
+    check('payment_refunds_amount_positive', sql`${table.amountPaise} > 0`),
+  ],
+);
+
+export const privacyConsents = pgTable(
+  'privacy_consents',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    consentType: privacyConsentTypeEnum('consent_type').notNull(),
+    consentVersion: varchar('consent_version', { length: 32 }).notNull(),
+    granted: boolean('granted').notNull(),
+    source: varchar('source', { length: 80 }).notNull(),
+    ipAddress: varchar('ip_address', { length: 64 }).notNull().default('unknown'),
+    grantedAt: timestamp('granted_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('privacy_consents_user_type_idx').on(table.userId, table.consentType),
+    index('privacy_consents_user_idx').on(table.userId),
   ],
 );

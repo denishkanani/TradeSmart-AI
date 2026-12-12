@@ -9,7 +9,7 @@ import { isOriginAllowed } from '../config/security';
 export const REFRESH_COOKIE_NAME = 'ts_refresh_token';
 const REFRESH_COOKIE_PATH = '/api/v1/auth';
 
-function isSecureRequest(req: Request): boolean {
+function isSecureRequest(req: Pick<Request, 'headers' | 'secure'>): boolean {
   const forwardedProto = req.headers['x-forwarded-proto'];
   if (typeof forwardedProto === 'string' && forwardedProto.split(',')[0].trim() === 'https') {
     return true;
@@ -17,16 +17,27 @@ function isSecureRequest(req: Request): boolean {
   return Boolean(req.secure);
 }
 
-function buildRefreshCookieOptions(req: Request, env: AppEnvConfig, maxAgeMs: number): CookieOptions {
+function isLocalhostRequest(req: Pick<Request, 'headers'>): boolean {
+  const rawHost = req.headers['x-forwarded-host'] || req.headers.host || '';
+  const host = (Array.isArray(rawHost) ? rawHost[0] : rawHost).split(':')[0].trim().toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1';
+}
+
+export function buildRefreshCookieOptions(
+  req: Pick<Request, 'headers' | 'secure'>,
+  env: AppEnvConfig,
+  maxAgeMs: number = env.auth.refreshTtlSeconds * 1000,
+): CookieOptions {
   const https = isSecureRequest(req);
+  const secure = https || (env.nodeEnv === 'production' && !isLocalhostRequest(req));
   const options: CookieOptions & { partitioned?: boolean } = {
     httpOnly: true,
     path: REFRESH_COOKIE_PATH,
     maxAge: maxAgeMs,
-    sameSite: https ? 'none' : 'lax',
-    secure: https,
+    sameSite: secure ? 'none' : 'lax',
+    secure,
   };
-  if (https) {
+  if (secure) {
     options.partitioned = true;
   }
   if (env.auth.cookieDomain) {

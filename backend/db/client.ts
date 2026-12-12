@@ -5,6 +5,7 @@
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import type { AppEnvConfig } from '../config/env';
+import { sanitizeLogMessage } from '../config/security';
 import * as schema from './schema';
 
 export type DrizzlePgDb = NodePgDatabase<typeof schema>;
@@ -20,6 +21,12 @@ export interface DatabaseHealthSnapshot {
   driver: 'pg-drizzle';
   status: 'CONNECTED' | 'NOT_CONFIGURED' | 'CONNECTION_ERROR';
   message: string;
+  pool?: {
+    totalCount: number;
+    idleCount: number;
+    waitingCount: number;
+    maxConnections: number;
+  };
 }
 
 export function createDatabasePool(env: AppEnvConfig): DatabaseConnection | null {
@@ -40,13 +47,23 @@ export function createDatabasePool(env: AppEnvConfig): DatabaseConnection | null
       max: env.database.poolMax,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 5_000,
+      statement_timeout: 15_000,
+      query_timeout: 15_000,
+      allowExitOnIdle: true,
       ssl,
+    });
+
+    pool.on('error', (err) => {
+      console.error('[PostgreSQL Pool Error]', sanitizeLogMessage(err.message));
     });
 
     const db = drizzle(pool, { schema });
     return { pool, db };
   } catch (error) {
-    console.warn('[AI Studio] Database not connected — using unconfigured fallback:', error);
+    console.warn(
+      '[TradeSmart DB] Database not connected — using unconfigured fallback:',
+      error instanceof Error ? sanitizeLogMessage(error.message) : 'Unknown error',
+    );
     return null;
   }
 }
@@ -73,6 +90,12 @@ export async function probeDatabaseHealth(
       driver: 'pg-drizzle',
       status: 'CONNECTED',
       message: 'PostgreSQL connection healthy.',
+      pool: {
+        totalCount: connection.pool.totalCount,
+        idleCount: connection.pool.idleCount,
+        waitingCount: connection.pool.waitingCount,
+        maxConnections: env.database.poolMax,
+      },
     };
   } catch (error) {
     return {
@@ -80,7 +103,16 @@ export async function probeDatabaseHealth(
       connected: false,
       driver: 'pg-drizzle',
       status: 'CONNECTION_ERROR',
-      message: error instanceof Error ? error.message : 'Unable to reach PostgreSQL server.',
+      message:
+        error instanceof Error
+          ? sanitizeLogMessage(error.message)
+          : 'Unable to reach PostgreSQL server.',
+      pool: {
+        totalCount: connection.pool.totalCount,
+        idleCount: connection.pool.idleCount,
+        waitingCount: connection.pool.waitingCount,
+        maxConnections: env.database.poolMax,
+      },
     };
   }
 }

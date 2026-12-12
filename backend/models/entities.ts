@@ -9,8 +9,10 @@ export type AccountStatus = 'ACTIVE' | 'SUSPENDED' | 'PENDING_VERIFICATION' | 'D
 export type SubscriptionTier = 'FREE' | 'PAID';
 export type AccountTier = SubscriptionTier;
 
+export type BillingCycle = 'MONTHLY' | 'ANNUAL';
 export type SubscriptionStatus = 'ACTIVE' | 'TRIALING' | 'PAST_DUE' | 'CANCELLED' | 'EXPIRED';
-export type PaymentStatus = 'PENDING' | 'SUCCEEDED' | 'FAILED' | 'REFUNDED';
+export type PaymentStatus = 'PENDING' | 'AUTHORIZED' | 'CAPTURED' | 'SUCCEEDED' | 'FAILED' | 'REFUNDED' | 'PARTIALLY_REFUNDED';
+export type RefundStatus = 'PENDING' | 'PROCESSED' | 'FAILED';
 
 export interface UserEntity {
   id: string;
@@ -86,15 +88,24 @@ export interface UserSubscriptionEntity {
 
 export interface SubscriptionPaymentEntity {
   id: string;
-  subscriptionId: string;
+  subscriptionId: string | null;
   userId: string;
   purpose: 'PLATFORM_SUBSCRIPTION_FEE';
+  planCode: string;
+  billingCycle: 'MONTHLY' | 'ANNUAL';
   amountInr: string;
+  amountPaise: number;
   currency: 'INR';
   status: PaymentStatus;
   gatewayProvider: string;
+  gatewayOrderId: string | null;
   gatewayPaymentId: string | null;
+  gatewaySubscriptionRef: string | null;
+  idempotencyKey: string | null;
+  failureReason: string | null;
+  metadata: Record<string, unknown>;
   createdAt: string;
+  updatedAt: string;
   paidAt: string | null;
 }
 
@@ -104,12 +115,65 @@ export interface SubscriptionInvoiceEntity {
   paymentId: string;
   userId: string;
   planCode: string;
+  billingCycle: 'MONTHLY' | 'ANNUAL';
   subtotalInr: string;
   taxInr: string;
   totalInr: string;
   currency: 'INR';
   issuedAt: string;
   status: 'ISSUED' | 'VOID' | 'REFUNDED';
+}
+
+export interface PaymentWebhookEventEntity {
+  id: string;
+  providerId: string;
+  eventId: string;
+  eventType: string;
+  gatewayPaymentId: string | null;
+  gatewayOrderId: string | null;
+  signatureValid: boolean;
+  processingStatus: 'PROCESSED' | 'DUPLICATE_IGNORED' | 'FAILED' | 'REJECTED';
+  errorMessage: string | null;
+  payloadSanitized: Record<string, unknown>;
+  receivedAt: string;
+  processedAt: string | null;
+}
+
+export interface PaymentRefundEntity {
+  id: string;
+  paymentId: string;
+  userId: string;
+  gatewayProvider: string;
+  gatewayRefundId: string | null;
+  amountInr: string;
+  amountPaise: number;
+  currency: 'INR';
+  reason: string;
+  status: RefundStatus;
+  initiatedByUserId: string | null;
+  createdAt: string;
+  processedAt: string | null;
+}
+
+export type PrivacyConsentType =
+  | 'TERMS_OF_SERVICE'
+  | 'PRIVACY_POLICY'
+  | 'SUBSCRIPTION_BILLING_TERMS'
+  | 'MARKET_INTELLIGENCE_DISCLAIMER'
+  | 'WHATSAPP_ALERTS';
+
+export interface PrivacyConsentEntity {
+  id: string;
+  userId: string;
+  consentType: PrivacyConsentType;
+  consentVersion: string;
+  granted: boolean;
+  source: string;
+  ipAddress: string;
+  grantedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 /**

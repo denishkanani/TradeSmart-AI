@@ -3,7 +3,7 @@
  * Enforces input validation, provenance integrity, caching, optional tier depth gating, and honest unavailable states.
  */
 
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import type { AuthService } from '../auth/auth.service';
 import type { AppEnvConfig } from '../config/env';
 import { HttpApiError } from '../middleware/errorHandler';
@@ -21,11 +21,18 @@ export function createMarketDataRouter(
   env: AppEnvConfig,
   marketDataService: MarketDataService,
   authService?: AuthService,
+  options: {
+    publicMarketLimiter?: RequestHandler;
+    historicalMarketLimiter?: RequestHandler;
+  } = {},
 ): Router {
   const router = Router();
   const entitlements = new EntitlementService(env);
+  const publicLimiter: RequestHandler = options.publicMarketLimiter ?? ((_req, _res, next) => next());
+  const historicalLimiter: RequestHandler =
+    options.historicalMarketLimiter ?? ((_req, _res, next) => next());
 
-  router.get('/market/overview', async (req, res, next) => {
+  router.get('/market/overview', publicLimiter, async (req, res, next) => {
     try {
       const bypassCache = req.query.refresh === 'true';
       const overview = await marketDataService.getMarketOverview({ bypassCache });
@@ -80,7 +87,7 @@ export function createMarketDataRouter(
     }
   });
 
-  router.get('/market/history/:exchange/:symbol', async (req, res, next) => {
+  router.get('/market/history/:exchange/:symbol', historicalLimiter, async (req, res, next) => {
     try {
       const params = validateHistoricalQuery({
         exchange: req.params.exchange,

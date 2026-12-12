@@ -3,7 +3,7 @@
 ## 1. Prerequisites
 - **Node.js `>= 20`** (verified `v22.23.5`) and **npm `>= 10`** (verified `10.9.9`)
 - **PostgreSQL `>= 15`** (Phase 3+ persistence)
-- **Redis `>= 7`** (Optional Phase 7 scaling)
+- **Redis `>= 7`** (Phase 12 distributed caching & rate limiting; gracefully degrades to local memory when `REDIS_URL` is absent)
 
 ---
 
@@ -17,7 +17,8 @@ cp .env.example .env
 
 ### Key Configuration Groups
 - **Server & Security**: `NODE_ENV`, `PORT` (`3000`), `APP_URL`, `APP_ORIGIN`, `CORS_ALLOWED_ORIGINS`, `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX_REQUESTS`.
-- **PostgreSQL Persistence (Phase 4)**: `DATABASE_URL`, `DB_POOL_MAX`, `DB_SSL_MODE` (`disable | prefer | require`).
+- **PostgreSQL Persistence (Phase 4–12)**: `DATABASE_URL`, `DB_POOL_MAX`, `DB_SSL_MODE` (`disable | prefer | require`).
+- **Redis Distributed Cache & Rate Limiting (Phase 12)**: `REDIS_URL` (`redis://` or `rediss://`), `REDIS_ENABLED` (`true`/`false`), `REDIS_CONNECT_TIMEOUT_MS`, `REDIS_DEFAULT_TTL_SECONDS`, `REDIS_KEY_PREFIX`.
 - **Authentication & Sessions (Phase 4)**: `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `JWT_ACCESS_TTL_SECONDS`, `JWT_REFRESH_TTL_SECONDS`, `AUTH_COOKIE_DOMAIN`.
 - **Outbound Email Boundary (Optional)**: `EMAIL_PROVIDER` (default `unconfigured`), `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `EMAIL_FROM`.
 - **AI Intelligence (Server-Side)**: `GEMINI_API_KEY`, `GEMINI_MODEL_DEFAULT`.
@@ -27,15 +28,13 @@ cp .env.example .env
   - Resilience & Freshness: `MARKET_DATA_CACHE_TTL` (`60`), `MARKET_DATA_TIMEOUT_MS` (`8000`), `MARKET_DATA_RATE_LIMIT` (`55`), `MARKET_DATA_FRESH_THRESHOLD_SECONDS` (`60`), `MARKET_DATA_STALE_THRESHOLD_SECONDS` (`1800`).
   - Exchange Calendar: `MARKET_DATA_NSE_HOLIDAYS`, `MARKET_DATA_BSE_HOLIDAYS`, `MARKET_DATA_SPECIAL_SESSIONS`.
   - Adapter Credentials (server-side only): `TWELVEDATA_API_KEY`, `KITE_API_KEY`/`KITE_API_SECRET`/`KITE_ACCESS_TOKEN`, `UPSTOX_API_KEY`/`UPSTOX_API_SECRET`/`UPSTOX_ACCESS_TOKEN`.
-- **Advanced Stock Charts (Phase 6)**:
-  - Uses official `lightweight-charts` (`^5.4.0`, Apache-2.0) rendered client-side strictly from verified `/api/v1/market/history/:exchange/:symbol` responses.
-  - No additional chart API key is required; configuring any verified Phase 5 market data provider (`twelvedata-delayed`, `kite-connect`, or `upstox-v2`) automatically unlocks historical OHLCV rendering for that provider's supported intervals.
-  - When `MARKET_DATA_PROVIDER=unconfigured`, `#/stock-charts` intentionally displays `"Chart data unavailable — configure a verified market data provider."` and renders zero synthetic bars.
-- **Subscription Plans & Billing (Software Fees Only)**:
+- **Subscription Plans & Payment Gateway (Phase 12 — Software Fees Only)**:
   - `SUBSCRIPTION_CURRENCY` (`INR`)
   - `SUBSCRIPTION_PAID_MONTHLY_INR` / `SUBSCRIPTION_PAID_ANNUAL_INR` (leave blank until commercial pricing is finalized; never hardcoded)
   - Configurable quotas: `SUBSCRIPTION_FREE_MAX_WATCHLISTS`, `SUBSCRIPTION_FREE_MAX_SYMBOLS_PER_WATCHLIST`, `SUBSCRIPTION_FREE_MAX_ALERTS`, `SUBSCRIPTION_PAID_MAX_WATCHLISTS`, `SUBSCRIPTION_PAID_MAX_SYMBOLS_PER_WATCHLIST`, `SUBSCRIPTION_PAID_MAX_ALERTS`.
-  - Payment gateway boundary: `PAYMENT_GATEWAY_PROVIDER`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`.
+  - Payment gateway boundary: `PAYMENT_PROVIDER` / `PAYMENT_GATEWAY_PROVIDER` (`unconfigured | razorpay | cashfree`), `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `CASHFREE_CLIENT_ID`, `CASHFREE_CLIENT_SECRET`, `CASHFREE_WEBHOOK_SECRET`, `CASHFREE_ENV` (`sandbox | production`).
+- **Regulatory Readiness & DPDP Privacy Controls (Phase 12)**:
+  - `COMPLIANCE_GATE_ENABLED`, `LEGAL_REVIEW_COMPLETED`, `MARKET_DATA_LICENSE_VERIFIED`, `APPLICABLE_REGISTRATION_VERIFIED`, `DATA_RETENTION_DAYS`, `GRIEVANCE_OFFICER_NAME`, `GRIEVANCE_OFFICER_EMAIL`, `GRIEVANCE_OFFICER_DESIGNATION`.
 
 ---
 
@@ -44,7 +43,9 @@ cp .env.example .env
 When `DATABASE_URL` points to an accessible PostgreSQL 15+ instance:
 
 ```bash
-npm run db:migrate   # Apply pending SQL migrations in drizzle/ inside atomic transactions
+npm run db:verify             # Verify SQL migration naming, rollback pairing, and non-destructive DDL
+npm run db:migrate            # Apply pending SQL migrations in drizzle/ inside atomic transactions
+npm run validate:prod -- --ci # Validate production config invariants and git secret hygiene
 ```
 
 To roll back the initial Phase 4 schema in a non-production database:
@@ -53,11 +54,14 @@ To roll back the initial Phase 4 schema in a non-production database:
 psql "$DATABASE_URL" -f drizzle/0000_rollback.sql
 ```
 
-### Daily Development Commands
+### Daily Development & Verification Commands
 
 ```bash
 npm run dev      # Express API + Vite frontend on http://localhost:3000
-npm run lint     # TypeScript type-check across src/, backend/, tests/
-npm test         # Run unit & API integration tests via tsx --test
-npm run build    # Build production frontend bundle into dist/
+npm run lint     # TypeScript type-check across src/, backend/, tests/, scripts/
+npm test         # Run unit, API integration, security & concurrent load tests
+npm run test:e2e # Run Playwright E2E suite (requires Playwright Chromium browser)
+npm run build    # Build code-split production frontend bundle into dist/
 ```
+
+See [`DEPLOYMENT_GUIDE.md`](./DEPLOYMENT_GUIDE.md) and [`PRODUCTION_CHECKLIST.md`](./PRODUCTION_CHECKLIST.md) for staging/production environment rules and backup procedures.

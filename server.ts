@@ -8,9 +8,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { createBackendApp } from './backend/app';
+import { assertProductionStartupConfig, loadEnvConfig } from './backend/config/env';
 
 async function bootstrapServer() {
-  const { app, env, reportService } = createBackendApp();
+  const env = loadEnvConfig();
+  if (env.nodeEnv === 'production') {
+    assertProductionStartupConfig(env);
+  }
+
+  const { app, reportService, shutdown } = createBackendApp(env);
   const rootDir = process.cwd();
 
   if (env.nodeEnv !== 'production') {
@@ -25,7 +31,18 @@ async function bootstrapServer() {
   } else {
     const distDir = path.resolve(rootDir, 'dist');
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir));
+      app.use(
+        '/assets',
+        express.static(path.join(distDir, 'assets'), {
+          maxAge: '1y',
+          immutable: true,
+        }),
+      );
+      app.use(
+        express.static(distDir, {
+          maxAge: '10m',
+        }),
+      );
       app.get('*', (_req, res) => {
         res.sendFile(path.join(distDir, 'index.html'));
       });
@@ -34,20 +51,57 @@ async function bootstrapServer() {
 
   const server = app.listen(env.port, '0.0.0.0', () => {
     reportService.startScheduler();
-    console.info(`TradeSmart AI listening on http://0.0.0.0:${env.port}`);
+    console.info(
+      JSON.stringify({
+        level: 'info',
+        event: 'SERVER_LISTENING',
+        port: env.port,
+        nodeEnv: env.nodeEnv,
+        timestamp: new Date().toISOString(),
+      }),
+    );
   });
 
-  const shutdown = () => {
-    reportService.stopScheduler();
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  server.requestTimeout = 30_000;
+
+  let shuttingDown = false;
+  const handleShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.info(
+      JSON.stringify({
+        level: 'info',
+        event: 'SERVER_SHUTDOWN_INITIATED',
+        signal,
+        timestamp: new Date().toISOString(),
+      }),
+    );
+
+    const forceTimer = setTimeout(() => {
+      console.error('Forced shutdown after 10s drain timeout.');
+      process.exit(1);
+    }, 10_000);
+    forceTimer.unref();
+
     server.close(() => {
-      process.exit(0);
+      void shutdown()
+        .catch((err) => {
+          console.error('Error during service shutdown:', err instanceof Error ? err.message : err);
+        })
+        .finally(() => {
+          clearTimeout(forceTimer);
+          process.exit(0);
+        });
     });
   };
-  process.once('SIGINT', shutdown);
-  process.once('SIGTERM', shutdown);
+
+  process.once('SIGINT', () => handleShutdown('SIGINT'));
+  process.once('SIGTERM', () => handleShutdown('SIGTERM'));
 }
 
 bootstrapServer().catch((err) => {
-  console.error('Failed to bootstrap TradeSmart AI server:', err);
+  console.error('Failed to bootstrap TradeSmart AI server:', err instanceof Error ? err.message : err);
   process.exit(1);
 });

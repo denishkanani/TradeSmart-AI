@@ -15,10 +15,14 @@ import type { AppEnvConfig } from '../config/env';
 import type { PersistenceRepository } from '../db/repository.types';
 import { createAuthGuard, type AuthenticatedRequest } from '../middleware/authGuard';
 import { HttpApiError } from '../middleware/errorHandler';
-import { createRateLimiterMiddleware } from '../middleware/rateLimiter';
+import {
+  createRateLimiterMiddleware,
+  type RateLimitTelemetryRecorder,
+} from '../middleware/rateLimiter';
 import type { RequestWithId } from '../middleware/requestLogger';
 import { createSuccessResponse } from '../schemas/common.schema';
 import { parseLoginBody, parseRegisterBody } from '../schemas/phase4.schema';
+import type { DistributedCacheService } from '../services/cache/cache.service';
 import { EntitlementService } from '../services/subscription/entitlement.service';
 
 function getAuthContext(req: RequestWithId) {
@@ -33,6 +37,10 @@ export function createAuthRouter(
   env: AppEnvConfig,
   authService: AuthService,
   repository: PersistenceRepository,
+  options: {
+    distributedCache?: DistributedCacheService;
+    rateLimitTelemetry?: RateLimitTelemetryRecorder;
+  } = {},
 ): Router {
   const router = Router();
   const authGuard = createAuthGuard(authService);
@@ -41,6 +49,19 @@ export function createAuthRouter(
   const authRateLimiter = createRateLimiterMiddleware({
     windowMs: env.rateLimit.windowMs,
     maxRequests: env.nodeEnv === 'test' ? env.rateLimit.maxRequests : Math.min(env.rateLimit.maxRequests, 25),
+    policyName: 'auth',
+    keyScope: 'ip',
+    distributedCache: options.distributedCache,
+    telemetry: options.rateLimitTelemetry,
+  });
+
+  const passwordResetLimiter = createRateLimiterMiddleware({
+    windowMs: Math.max(env.rateLimit.windowMs, 300_000),
+    maxRequests: env.nodeEnv === 'test' ? env.rateLimit.maxRequests : 8,
+    policyName: 'passwordReset',
+    keyScope: 'ip',
+    distributedCache: options.distributedCache,
+    telemetry: options.rateLimitTelemetry,
   });
 
   router.post('/auth/register', authRateLimiter, async (req: RequestWithId, res, next) => {
@@ -176,7 +197,7 @@ export function createAuthRouter(
     }
   });
 
-  router.post('/auth/forgot-password', authRateLimiter, async (req: RequestWithId, res, next) => {
+  router.post('/auth/forgot-password', passwordResetLimiter, async (req: RequestWithId, res, next) => {
     try {
       const email = typeof req.body?.email === 'string' ? req.body.email : '';
       const outcome = await authService.requestPasswordReset(email, getAuthContext(req));
@@ -191,7 +212,7 @@ export function createAuthRouter(
     }
   });
 
-  router.post('/auth/reset-password', authRateLimiter, async (req: RequestWithId, res, next) => {
+  router.post('/auth/reset-password', passwordResetLimiter, async (req: RequestWithId, res, next) => {
     try {
       const token = typeof req.body?.token === 'string' ? req.body.token : '';
       const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';

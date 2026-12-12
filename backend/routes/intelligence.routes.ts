@@ -6,23 +6,34 @@
 import { Router, type Request } from 'express';
 import type { AuthService } from '../auth/auth.service';
 import type { AppEnvConfig } from '../config/env';
-import { createRateLimiterMiddleware } from '../middleware/rateLimiter';
+import { createRateLimiterMiddleware, type RateLimitTelemetryRecorder } from '../middleware/rateLimiter';
 import type { SubscriptionTier } from '../models/entities';
 import { validateBoundedLimitQuery, validateExchangeScopeQuery } from '../schemas/ai.schema';
 import { createSuccessResponse } from '../schemas/common.schema';
 import { mapAiErrorToHttp } from '../services/ai/ai.errors';
 import type { AiIntelligenceService } from '../services/ai/ai.service';
+import type { DistributedCacheService } from '../services/cache/cache.service';
+import type { ComplianceService } from '../services/compliance/compliance.service';
 
 export function createIntelligenceRouter(
   env: AppEnvConfig,
   authService: AuthService,
   aiService: AiIntelligenceService,
+  options: {
+    complianceService?: ComplianceService;
+    distributedCache?: DistributedCacheService;
+    rateLimitTelemetry?: RateLimitTelemetryRecorder;
+  } = {},
 ): Router {
   const router = Router();
 
   const intelligenceLimiter = createRateLimiterMiddleware({
     windowMs: env.rateLimit.windowMs,
     maxRequests: Math.max(6, Math.min(35, Math.floor(env.rateLimit.maxRequests * 0.35))),
+    policyName: 'default',
+    keyScope: 'userOrIp',
+    distributedCache: options.distributedCache,
+    telemetry: options.rateLimitTelemetry,
   });
 
   async function resolveOptionalVerifiedAuth(
@@ -44,6 +55,7 @@ export function createIntelligenceRouter(
 
   router.get('/intelligence/market-summary', intelligenceLimiter, async (req, res, next) => {
     try {
+      options.complianceService?.assertFeatureGateAllowed('AI_RESEARCH_FEATURES');
       const { userId, tier } = await resolveOptionalVerifiedAuth(req);
       const bypassCache = String(req.query.refresh ?? '').toLowerCase() === 'true';
       const summary = await aiService.getDailyMarketSummary({ tier, userId, bypassCache });
@@ -55,6 +67,7 @@ export function createIntelligenceRouter(
 
   router.get('/intelligence/market-trends', intelligenceLimiter, async (req, res, next) => {
     try {
+      options.complianceService?.assertFeatureGateAllowed('AI_RESEARCH_FEATURES');
       const { userId, tier } = await resolveOptionalVerifiedAuth(req);
       const exchangeScope = validateExchangeScopeQuery(req.query.exchange);
       const bypassCache = String(req.query.refresh ?? '').toLowerCase() === 'true';

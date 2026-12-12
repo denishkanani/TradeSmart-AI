@@ -358,4 +358,71 @@ export class UnconfiguredRepository implements PersistenceRepository {
   async recordWebhookEventIfNew(): Promise<never> {
     failUnconfigured();
   }
+
+  async createSubscriptionPayment(): Promise<never> {
+    failUnconfigured();
+  }
+  async updateSubscriptionPayment(): Promise<never> {
+    failUnconfigured();
+  }
+  async getSubscriptionPaymentById(): Promise<never> {
+    failUnconfigured();
+  }
+  async findSubscriptionPaymentByGatewayOrderId(): Promise<never> {
+    failUnconfigured();
+  }
+  async findSubscriptionPaymentByGatewayPaymentId(): Promise<never> {
+    failUnconfigured();
+  }
+  async findSubscriptionPaymentByIdempotencyKey(): Promise<never> {
+    failUnconfigured();
+  }
+  async listUserSubscriptionPayments(): Promise<never> {
+    failUnconfigured();
+  }
+  async listAllSubscriptionPayments(): Promise<never> {
+    failUnconfigured();
+  }
+  async createSubscriptionInvoiceIfNew(): Promise<never> {
+    failUnconfigured();
+  }
+  async listUserSubscriptionInvoices(): Promise<never> {
+    failUnconfigured();
+  }
+  async updateSubscriptionInvoiceStatus(): Promise<never> {
+    failUnconfigured();
+  }
+  async recordPaymentWebhookEventIfNew(): Promise<never> {
+    failUnconfigured();
+  }
+  async updatePaymentWebhookEventStatus(): Promise<never> {
+    failUnconfigured();
+  }
+  async listPaymentWebhookEvents(): Promise<never> {
+    failUnconfigured();
+  }
+  async createPaymentRefund(): Promise<never> {
+    failUnconfigured();
+  }
+  async updatePaymentRefund(): Promise<never> {
+    failUnconfigured();
+  }
+  async listPaymentRefunds(): Promise<never> {
+    failUnconfigured();
+  }
+  async listUserPrivacyConsents(): Promise<never> {
+    failUnconfigured();
+  }
+  async upsertPrivacyConsent(): Promise<never> {
+    failUnconfigured();
+  }
+  async listAuditLogs(): Promise<never> {
+    failUnconfigured();
+  }
+  async listAllUserSubscriptions(): Promise<never> {
+    failUnconfigured();
+  }
+  async deleteUserAccountData(): Promise<never> {
+    failUnconfigured();
+  }
 }

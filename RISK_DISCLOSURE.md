@@ -10,10 +10,10 @@ Investing and trading in Indian equity markets (**NSE** and **BSE**) involve sub
 
 ---
 
-## 2. Regulatory Notice (India / SEBI Compliance)
+## 2. Regulatory Notice (India / SEBI Compliance — Reviewed `2026-12-12`)
 
 - **TradeSmart AI is currently in pre-launch architecture and is NOT registered with the Securities and Exchange Board of India (SEBI)** as an Investment Adviser (IA), Research Analyst (RA), Stock Broker, or Depository Participant.
-- Before launching live personalized stock recommendations, paid research signals, or actionable Buy/Hold/Avoid insights to the public in India, formal legal counsel review and any applicable SEBI Research Analyst / Investment Adviser registrations and disclosures must be completed.
+- Before launching live commercial subscriptions, paid research signals, or market data redistribution to the public in India, formal legal counsel review (`LEGAL_REVIEW_COMPLETED`), exchange licensing (`MARKET_DATA_LICENSE_VERIFIED`), and any applicable SEBI Research Analyst / Investment Adviser registrations (`APPLICABLE_REGISTRATION_VERIFIED`) must be verified via the Pre-Launch Compliance Gate (`COMPLIANCE_GATE_ENABLED=true`; see [`REGULATORY_READINESS.md`](./REGULATORY_READINESS.md)).
 - Essential risk disclosures and regulatory disclaimers are classified as `essentialRiskDisclosures` in `backend/config/subscriptions.ts` and are **always accessible free of charge** (never gated behind a Paid subscription).
 
 ---
@@ -82,14 +82,20 @@ Every research insight produced by the planned Stock Suggestion Engine (`StockSu
 
 ---
 
-## 9. Essential Platform Policies (Published in UI)
+## 9. Subscription Billing Separation & DPDP Privacy Rights (Phase 12)
+
+- **Strictly Software Subscription Fees**: Supported payment gateways (Razorpay / Cashfree) collect `INR` SaaS subscription fees (`PLATFORM_SUBSCRIPTION_FEE`) only—never investment capital, brokerage deposits, wallet balances, or trade settlement funds.
+- **DPDP Act 2023 & DPDP Rules 2025 Rights**: Authenticated users can manage itemized consents (`GET`/`PUT /api/v1/users/me/consents`), export personal account data (`GET /api/v1/users/me/export`), or permanently erase their account (`DELETE /api/v1/users/me`) via `#/account-security` (`AccountSecurityPage.tsx`), or contact the configured Grievance Officer displayed on `#/legal-trust`.
+
+---
+
+## 10. Essential Platform Policies (Published in UI)
 
 Accessible anytime from the sidebar (`Legal & Disclosures` -> `/#/legal-trust`) and footer:
 1. **Financial & Investment Risk Disclaimer**
 2. **Terms of Service & Non-Custodial Scope**
-3. **Privacy Policy & Data Protection**
+3. **Privacy Policy & Data Protection (DPDP Act 2023)**
 4. **Market Data Source & Delay Disclosure**
 5. **Subscription Cancellation Policy**
 6. **Subscription Refund Policy**
-7. **SEBI Regulatory Readiness Notice**
-
+7. **Indian Regulatory Readiness Notice (SEBI / NSE-BSE / RBI)**

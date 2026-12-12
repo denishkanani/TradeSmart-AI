@@ -23,6 +23,9 @@ import type {
   NotificationDeliveryEntity,
   NotificationPreferencesEntity,
   NotificationWebhookEventEntity,
+  PaymentRefundEntity,
+  PaymentStatus,
+  PaymentWebhookEventEntity,
   PortfolioAlertEventEntity,
   PortfolioAlertRuleEntity,
   PortfolioAlertType,
@@ -30,7 +33,10 @@ import type {
   PortfolioTrackerEntity,
   PortfolioTransactionEntity,
   PortfolioTransactionType,
+  PrivacyConsentEntity,
+  PrivacyConsentType,
   RefreshSessionEntity,
+  RefundStatus,
   ReportGenerationMode,
   RiskReportHistoryEntity,
   RiskReportType,
@@ -40,6 +46,8 @@ import type {
   ScheduledReportJobEntity,
   ScreenerExchangeScope,
   ScreenerLogicalOperator,
+  SubscriptionInvoiceEntity,
+  SubscriptionPaymentEntity,
   SubscriptionStatus,
   SubscriptionTier,
   TemplateApprovalStatus,
@@ -147,6 +155,10 @@ export interface PersistenceRepository {
       status: SubscriptionStatus;
       billingCycle: 'NONE' | 'MONTHLY' | 'ANNUAL';
       expiresAt: string | null;
+      autoRenew?: boolean;
+      gatewayProvider?: string;
+      gatewaySubscriptionRef?: string | null;
+      cancelledAt?: string | null;
     },
   ): Promise<UserSubscriptionEntity>;
 
@@ -605,4 +617,132 @@ export interface PersistenceRepository {
     processingStatus: 'PROCESSED' | 'DUPLICATE_IGNORED' | 'UNMATCHED' | 'REJECTED';
     payloadSanitized: Record<string, unknown>;
   }): Promise<{ created: boolean; event: NotificationWebhookEventEntity }>;
+
+  // Phase 12: Subscription Payments, Invoices, Payment Webhooks, Refunds, Privacy Consents & Admin Monitoring
+  createSubscriptionPayment(input: {
+    subscriptionId: string | null;
+    userId: string;
+    planCode: string;
+    billingCycle: 'MONTHLY' | 'ANNUAL';
+    amountInr: string;
+    amountPaise: number;
+    status: PaymentStatus;
+    gatewayProvider: string;
+    gatewayOrderId: string | null;
+    gatewayPaymentId?: string | null;
+    gatewaySubscriptionRef?: string | null;
+    idempotencyKey?: string | null;
+    metadata?: Record<string, unknown>;
+    paidAt?: string | null;
+  }): Promise<SubscriptionPaymentEntity>;
+  updateSubscriptionPayment(
+    paymentId: string,
+    patch: Partial<{
+      subscriptionId: string | null;
+      status: PaymentStatus;
+      gatewayOrderId: string | null;
+      gatewayPaymentId: string | null;
+      gatewaySubscriptionRef: string | null;
+      failureReason: string | null;
+      metadata: Record<string, unknown>;
+      paidAt: string | null;
+    }>,
+  ): Promise<SubscriptionPaymentEntity | null>;
+  getSubscriptionPaymentById(paymentId: string): Promise<SubscriptionPaymentEntity | null>;
+  findSubscriptionPaymentByGatewayOrderId(
+    provider: string,
+    gatewayOrderId: string,
+  ): Promise<SubscriptionPaymentEntity | null>;
+  findSubscriptionPaymentByGatewayPaymentId(
+    provider: string,
+    gatewayPaymentId: string,
+  ): Promise<SubscriptionPaymentEntity | null>;
+  findSubscriptionPaymentByIdempotencyKey(
+    userId: string,
+    idempotencyKey: string,
+  ): Promise<SubscriptionPaymentEntity | null>;
+  listUserSubscriptionPayments(userId: string, limit: number): Promise<SubscriptionPaymentEntity[]>;
+  listAllSubscriptionPayments(options?: {
+    status?: PaymentStatus;
+    limit?: number;
+    offset?: number;
+  }): Promise<SubscriptionPaymentEntity[]>;
+
+  createSubscriptionInvoiceIfNew(input: {
+    invoiceNumber: string;
+    paymentId: string;
+    userId: string;
+    planCode: string;
+    billingCycle: 'MONTHLY' | 'ANNUAL';
+    subtotalInr: string;
+    taxInr: string;
+    totalInr: string;
+    status?: 'ISSUED' | 'VOID' | 'REFUNDED';
+  }): Promise<SubscriptionInvoiceEntity>;
+  listUserSubscriptionInvoices(userId: string, limit: number): Promise<SubscriptionInvoiceEntity[]>;
+  updateSubscriptionInvoiceStatus(
+    paymentId: string,
+    status: 'ISSUED' | 'VOID' | 'REFUNDED',
+  ): Promise<SubscriptionInvoiceEntity | null>;
+
+  recordPaymentWebhookEventIfNew(input: {
+    providerId: string;
+    eventId: string;
+    eventType: string;
+    gatewayPaymentId: string | null;
+    gatewayOrderId: string | null;
+    signatureValid: boolean;
+    processingStatus: 'PROCESSED' | 'DUPLICATE_IGNORED' | 'FAILED' | 'REJECTED';
+    errorMessage?: string | null;
+    payloadSanitized: Record<string, unknown>;
+    processedAt?: string | null;
+  }): Promise<{ created: boolean; event: PaymentWebhookEventEntity }>;
+  updatePaymentWebhookEventStatus(
+    eventRowId: string,
+    patch: {
+      processingStatus: 'PROCESSED' | 'DUPLICATE_IGNORED' | 'FAILED' | 'REJECTED';
+      errorMessage?: string | null;
+      processedAt?: string | null;
+    },
+  ): Promise<PaymentWebhookEventEntity | null>;
+  listPaymentWebhookEvents(options?: {
+    status?: 'PROCESSED' | 'DUPLICATE_IGNORED' | 'FAILED' | 'REJECTED';
+    limit?: number;
+  }): Promise<PaymentWebhookEventEntity[]>;
+
+  createPaymentRefund(input: {
+    paymentId: string;
+    userId: string;
+    gatewayProvider: string;
+    gatewayRefundId: string | null;
+    amountInr: string;
+    amountPaise: number;
+    reason: string;
+    status: RefundStatus;
+    initiatedByUserId: string | null;
+    processedAt?: string | null;
+  }): Promise<PaymentRefundEntity>;
+  updatePaymentRefund(
+    refundId: string,
+    patch: Partial<{
+      gatewayRefundId: string | null;
+      status: RefundStatus;
+      processedAt: string | null;
+    }>,
+  ): Promise<PaymentRefundEntity | null>;
+  listPaymentRefunds(options?: { userId?: string; limit?: number }): Promise<PaymentRefundEntity[]>;
+
+  listUserPrivacyConsents(userId: string): Promise<PrivacyConsentEntity[]>;
+  upsertPrivacyConsent(input: {
+    userId: string;
+    consentType: PrivacyConsentType;
+    consentVersion: string;
+    granted: boolean;
+    source: string;
+    ipAddress: string;
+  }): Promise<PrivacyConsentEntity>;
+
+  listAuditLogs(limit: number, actionPrefix?: string): Promise<AuditLogEntity[]>;
+  listAllUserSubscriptions(limit: number): Promise<UserSubscriptionEntity[]>;
+  deleteUserAccountData(userId: string): Promise<boolean>;
 }

@@ -1,5 +1,8 @@
-import { AlertTriangle, Scale } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Mail, Scale, ShieldAlert } from 'lucide-react';
 import type { NavRouteId } from '../config/navigation';
+import { fetchComplianceReadinessPublicApi } from '../services/apiClient';
+import type { ComplianceReadinessReportDto } from '../types/foundation';
 import { GlassCard, PrimaryButton, ResponsiveContainer } from '../components/ui';
 
 const POLICY_SECTIONS = [
@@ -25,8 +28,8 @@ const POLICY_SECTIONS = [
   },
   {
     id: 'privacy-policy',
-    title: '5. Privacy Policy (Architecture Baseline)',
-    body: 'TradeSmart AI collects only account, subscription, and user-entered portfolio tracking records required to operate the service. No bank passwords, demat credentials, or brokerage trading PINs are ever requested or stored.',
+    title: '5. DPDP Privacy Policy & Data Rights',
+    body: 'Under the Digital Personal Data Protection Act, 2023 & DPDP Rules, 2025, TradeSmart AI processes only account, subscription, and user-entered portfolio tracking records required to deliver software intelligence. Users may review/withdraw consents, export personal data in JSON, or request full account erasure from Account & Security.',
   },
   {
     id: 'cancellation-policy',
@@ -35,8 +38,8 @@ const POLICY_SECTIONS = [
   },
   {
     id: 'refund-policy',
-    title: '7. Refund Policy',
-    body: 'Subscription billing is strictly for software access fees (never investment capital). Refund eligibility windows, duplicate-charge reversals, and pro-rata statutory handling will be governed by the approved payment gateway policy published prior to commercial billing launch.',
+    title: '7. Refund & RBI Recurring Billing Policy',
+    body: 'Subscription billing applies strictly to software access fees in INR (never investment capital). Duplicate-charge reversals and gateway refunds are auditable via Razorpay/Cashfree, and no raw payment card credentials are stored on TradeSmart AI servers.',
   },
 ] as const;
 
@@ -45,16 +48,30 @@ export interface LegalDisclosuresPageProps {
 }
 
 export function LegalDisclosuresPage({ onNavigate }: LegalDisclosuresPageProps) {
+  const [readiness, setReadiness] = useState<ComplianceReadinessReportDto | null>(null);
+  const [retentionDays, setRetentionDays] = useState<number>(365);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchComplianceReadinessPublicApi(controller.signal)
+      .then((res) => {
+        setReadiness(res.readiness);
+        setRetentionDays(res.dataRetentionDays);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
+
   return (
     <ResponsiveContainer className="space-y-6">
-      <GlassCard variant="default" padding="lg" className="space-y-4">
+      <GlassCard variant="default" padding="lg" className="space-y-5">
         <div className="flex flex-col gap-3 border-b border-[var(--ts-border-subtle)] pb-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3">
             <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-emerald-500/35 bg-emerald-500/10 text-emerald-400">
               <Scale className="h-5 w-5" aria-hidden="true" />
             </span>
             <div>
-              <h1 className="text-xl font-bold text-white">Legal, Risk &amp; Data Source Disclosures</h1>
+              <h1 className="text-xl font-bold text-white">Legal, Risk &amp; Regulatory Disclosures</h1>
               <p className="text-xs text-[var(--ts-text-muted)]">
                 Always accessible on both Free and Paid tiers — never paywalled.
               </p>
@@ -69,8 +86,8 @@ export function LegalDisclosuresPage({ onNavigate }: LegalDisclosuresPageProps) 
         <div className="flex items-start gap-3 rounded-lg border border-amber-500/35 bg-amber-500/10 p-4 text-xs leading-relaxed text-amber-100">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
           <p>
-            <strong>Non-Custodial Boundary:</strong> TradeSmart AI never accepts investment deposits, does not provide an
-            investment wallet, and does not execute stock trades.
+            <strong>Non-Custodial Boundary:</strong> TradeSmart AI never accepts investment deposits,
+            does not provide an investment wallet, and does not execute stock trades.
           </p>
         </div>
 
@@ -81,9 +98,80 @@ export function LegalDisclosuresPage({ onNavigate }: LegalDisclosuresPageProps) 
               className="rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] p-4"
             >
               <h2 className="text-sm font-semibold text-white">{section.title}</h2>
-              <p className="mt-2 text-xs leading-relaxed text-[var(--ts-text-secondary)]">{section.body}</p>
+              <p className="mt-2 text-xs leading-relaxed text-[var(--ts-text-secondary)]">
+                {section.body}
+              </p>
             </section>
           ))}
+        </div>
+
+        {/* Dynamic Regulatory Readiness & Grievance Officer Disclosure */}
+        <div className="grid gap-4 md:grid-cols-2">
+          <section className="rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] p-4 space-y-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <ShieldAlert className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+              <h2>Pre-Launch Compliance &amp; Retention Status</h2>
+            </div>
+            <p className="text-xs text-[var(--ts-text-secondary)]">
+              Configured data retention window:{' '}
+              <span className="font-semibold text-white">{retentionDays} days</span>.
+            </p>
+            {readiness && (
+              <div className="space-y-1 text-xs text-[var(--ts-text-secondary)]">
+                <p>
+                  Compliance Gate:{' '}
+                  <span className="font-semibold text-white">
+                    {readiness.gateEnabled ? 'Enabled (Enforcing)' : 'Monitoring Mode'}
+                  </span>
+                </p>
+                <p className="flex items-center gap-1.5">
+                  <CheckCircle2
+                    className={`h-3.5 w-3.5 ${
+                      readiness.launchReady ? 'text-emerald-400' : 'text-amber-400'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {readiness.launchReady
+                      ? 'All pre-launch legal, data licensing & registration flags verified.'
+                      : `Pending operator sign-offs: ${readiness.missingVerifications.join(', ')}`}
+                  </span>
+                </p>
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] p-4 space-y-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <Mail className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+              <h2>DPDP Grievance Officer</h2>
+            </div>
+            {readiness?.grievanceOfficer.configured ? (
+              <div className="space-y-1 text-xs text-[var(--ts-text-secondary)]">
+                <p>
+                  <strong className="text-white">Name:</strong> {readiness.grievanceOfficer.name}
+                </p>
+                <p>
+                  <strong className="text-white">Email:</strong> {readiness.grievanceOfficer.email}
+                </p>
+                {readiness.grievanceOfficer.phone && (
+                  <p>
+                    <strong className="text-white">Phone:</strong> {readiness.grievanceOfficer.phone}
+                  </p>
+                )}
+                {readiness.grievanceOfficer.address && (
+                  <p>
+                    <strong className="text-white">Office:</strong> {readiness.grievanceOfficer.address}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-[var(--ts-text-secondary)]">
+                Grievance Officer contact details (GRIEVANCE_OFFICER_NAME, GRIEVANCE_OFFICER_EMAIL)
+                must be populated in deployment configuration prior to public commercial launch.
+              </p>
+            )}
+          </section>
         </div>
       </GlassCard>
     </ResponsiveContainer>

@@ -93,7 +93,7 @@ export class ApiHttpError extends Error {
 async function apiRequest<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     body?: unknown;
     accessToken?: string | null;
     signal?: AbortSignal;
@@ -1246,4 +1246,162 @@ export function sendTestWhatsAppApi(
     accessToken,
   });
 }
+
+// Phase 12 — Subscription Checkout, Cancellation, Invoices, DPDP Privacy & Admin Monitoring APIs
+export function createSubscriptionCheckoutApi(
+  accessToken: string,
+  input: {
+    billingCycle: 'MONTHLY' | 'ANNUAL';
+    billingConsentAccepted: true;
+    idempotencyKey?: string;
+    returnUrl?: string;
+  },
+): Promise<{ checkoutSession: import('../types/foundation').SubscriptionCheckoutSessionDto }> {
+  return apiRequest('/subscription/checkout', {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+export function verifySubscriptionCheckoutApi(
+  accessToken: string,
+  input: {
+    paymentRecordId?: string;
+    gatewayOrderId: string;
+    gatewayPaymentId: string;
+    gatewaySignature: string;
+  },
+): Promise<{
+  verified: boolean;
+  payment: import('../types/foundation').SubscriptionPaymentRecordDto;
+  subscription: import('../types/foundation').UserSubscriptionDto;
+  invoice: import('../types/foundation').SubscriptionInvoiceRecordDto;
+}> {
+  return apiRequest('/subscription/verify', {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+export function cancelSubscriptionApi(
+  accessToken: string,
+  reason?: string,
+): Promise<{ subscription: import('../types/foundation').UserSubscriptionDto }> {
+  return apiRequest('/subscription/cancel', {
+    method: 'POST',
+    body: reason ? { reason } : {},
+    accessToken,
+  });
+}
+
+export function fetchMySubscriptionPaymentsApi(
+  accessToken: string,
+): Promise<{ payments: import('../types/foundation').SubscriptionPaymentRecordDto[] }> {
+  return apiRequest('/subscription/payments', { accessToken });
+}
+
+export function fetchMySubscriptionInvoicesApi(
+  accessToken: string,
+): Promise<{ invoices: import('../types/foundation').SubscriptionInvoiceRecordDto[] }> {
+  return apiRequest('/subscription/invoices', { accessToken });
+}
+
+export function fetchPrivacyConsentsApi(
+  accessToken: string,
+): Promise<{ consents: import('../types/foundation').PrivacyConsentCatalogItemDto[] }> {
+  return apiRequest('/users/me/consents', { accessToken });
+}
+
+export function updatePrivacyConsentsApi(
+  accessToken: string,
+  consents: Array<{
+    consentType: import('../types/foundation').PrivacyConsentTypeDto;
+    granted: boolean;
+  }>,
+): Promise<{ consents: import('../types/foundation').PrivacyConsentCatalogItemDto[] }> {
+  return apiRequest('/users/me/consents', {
+    method: 'PUT',
+    body: { consents },
+    accessToken,
+  });
+}
+
+export function exportPersonalDataApi(
+  accessToken: string,
+): Promise<{ exportBundle: Record<string, unknown> }> {
+  return apiRequest('/users/me/export', { accessToken });
+}
+
+export function deleteMyAccountApi(
+  accessToken: string,
+  reason?: string,
+): Promise<{ deleted: boolean; deletedAt: string }> {
+  return apiRequest('/users/me', {
+    method: 'DELETE',
+    body: { confirmPhrase: 'DELETE MY ACCOUNT', reason: reason || undefined },
+    accessToken,
+  });
+}
+
+export function fetchComplianceReadinessPublicApi(signal?: AbortSignal): Promise<{
+  readiness: import('../types/foundation').ComplianceReadinessReportDto | null;
+  dataRetentionDays: number;
+  grievanceOfficer: {
+    name: string | null;
+    email: string | null;
+    phone: string | null;
+    address: string | null;
+  };
+}> {
+  return apiRequest('/compliance/readiness', { signal });
+}
+
+export function fetchAdminMonitoringOverviewApi(
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<import('../types/foundation').AdminMonitoringOverviewDto> {
+  return apiRequest('/admin/monitoring/overview', { accessToken, signal });
+}
+
+export function fetchAdminPaymentsApi(
+  accessToken: string,
+  limit = 50,
+): Promise<{
+  payments: import('../types/foundation').SubscriptionPaymentRecordDto[];
+  refunds: import('../types/foundation').PaymentRefundRecordDto[];
+}> {
+  return apiRequest(`/admin/payments?limit=${limit}`, { accessToken });
+}
+
+export function issueAdminRefundApi(
+  accessToken: string,
+  paymentId: string,
+  input: { reason: string; amountPaise?: number },
+): Promise<{
+  refund: import('../types/foundation').PaymentRefundRecordDto;
+  payment: import('../types/foundation').SubscriptionPaymentRecordDto;
+}> {
+  return apiRequest(`/admin/payments/${encodeURIComponent(paymentId)}/refund`, {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+export function fetchAdminWebhookEventsApi(
+  accessToken: string,
+  limit = 50,
+): Promise<{ events: import('../types/foundation').PaymentWebhookEventRecordDto[] }> {
+  return apiRequest(`/admin/webhooks/payments?limit=${limit}`, { accessToken });
+}
+
+export function fetchAdminAuditLogsApi(
+  accessToken: string,
+  limit = 50,
+): Promise<{ logs: import('../types/foundation').AuditLogRecordDto[] }> {
+  return apiRequest(`/admin/audit-logs?limit=${limit}`, { accessToken });
+}
+
 
