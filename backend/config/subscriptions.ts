@@ -26,6 +26,8 @@ export type PlatformFeatureKey =
   | 'premiumStockInsights'
   | 'advancedPriceAlerts'
   | 'dailyMarketReports'
+  | 'basicMarketReports'
+  | 'inAppNotifications'
   | 'whatsappNotifications'
   | 'premiumDashboardFeatures';
 
@@ -46,6 +48,7 @@ export interface TierUsageLimits {
   maxRiskHistory: number;
   maxScenarioShocks: number;
   maxRiskLookbackDays: number;
+  maxReportHistory: number;
 }
 
 export interface SubscriptionPlanDefinition {
@@ -102,6 +105,8 @@ export function buildSubscriptionCatalog(env: AppEnvConfig): Record<Subscription
         premiumStockInsights: false,
         advancedPriceAlerts: false,
         dailyMarketReports: false,
+        basicMarketReports: true,
+        inAppNotifications: true,
         whatsappNotifications: false,
         premiumDashboardFeatures: false,
       },
@@ -122,6 +127,7 @@ export function buildSubscriptionCatalog(env: AppEnvConfig): Record<Subscription
         maxRiskHistory: env.risk.freeHistoryLimit,
         maxScenarioShocks: 3,
         maxRiskLookbackDays: 90,
+        maxReportHistory: env.reports.freeHistoryLimit,
       },
     },
     PAID: {
@@ -157,6 +163,8 @@ export function buildSubscriptionCatalog(env: AppEnvConfig): Record<Subscription
         premiumStockInsights: true,
         advancedPriceAlerts: true,
         dailyMarketReports: true,
+        basicMarketReports: true,
+        inAppNotifications: true,
         whatsappNotifications: true,
         premiumDashboardFeatures: true,
       },
@@ -177,6 +185,7 @@ export function buildSubscriptionCatalog(env: AppEnvConfig): Record<Subscription
         maxRiskHistory: env.risk.paidHistoryLimit,
         maxScenarioShocks: 25,
         maxRiskLookbackDays: 365,
+        maxReportHistory: env.reports.paidHistoryLimit,
       },
     },
   };

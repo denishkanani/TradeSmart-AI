@@ -13,7 +13,9 @@ import { createErrorResponse } from '../schemas/common.schema';
 import type { RequestWithId } from '../middleware/requestLogger';
 import type { AiIntelligenceService } from '../services/ai/ai.service';
 import type { MarketDataService } from '../services/market_data/marketData.service';
+import type { NotificationService } from '../services/notifications/notification.service';
 import type { PortfolioIntelligenceService } from '../services/portfolio/portfolio.intelligence.service';
+import type { ReportService } from '../services/reports/report.service';
 import type { RiskAnalysisService } from '../services/risk/risk.service';
 import type { ScreenerService } from '../services/screener/screener.service';
 import { createAdminRouter } from './admin.routes';
@@ -22,7 +24,9 @@ import { createAuthRouter } from './auth.routes';
 import { createHealthRouter } from './health.routes';
 import { createIntelligenceRouter } from './intelligence.routes';
 import { createMarketDataRouter } from './market.routes';
+import { createNotificationsRouter } from './notifications.routes';
 import { createPortfolioRouter } from './portfolio.routes';
+import { createReportsRouter } from './reports.routes';
 import { createRiskRouter } from './risk.routes';
 import { createScreenerRouter } from './screener.routes';
 import { createSubscriptionRouter } from './subscription.routes';
@@ -41,6 +45,8 @@ export function createApiV1Router(
     aiService: AiIntelligenceService;
     riskService: RiskAnalysisService;
     portfolioIntelligenceService?: PortfolioIntelligenceService;
+    reportService?: ReportService;
+    notificationService?: NotificationService;
     marketCache?: MarketDataCacheService;
   },
 ): Router {
@@ -73,8 +79,15 @@ export function createApiV1Router(
       deps.repository,
       deps.marketDataService,
       deps.portfolioIntelligenceService,
+      deps.notificationService,
     ),
   );
+  if (deps.reportService) {
+    router.use('/', createReportsRouter(env, deps.authService, deps.reportService));
+  }
+  if (deps.notificationService) {
+    router.use('/', createNotificationsRouter(env, deps.authService, deps.notificationService));
+  }
   router.use('/', createAdminRouter(deps.authService, deps.repository));
 
   // Explicit 404 JSON envelope for unknown /api/v1/* endpoints

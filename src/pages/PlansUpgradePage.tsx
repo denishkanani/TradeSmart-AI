@@ -28,9 +28,9 @@ const COMPARISON_ROWS: Array<{
   { feature: 'Stock Analysis & Market Insights', freeValue: 'Basic Analysis & Insights', paidValue: 'Detailed Analysis + AI Intelligence' },
   { feature: 'Stock Screener', freeValue: 'Not included', paidValue: 'Advanced Multi-Factor Screener' },
   { feature: 'Watchlists', freeValue: 'Up to 2 watchlists (10 symbols each)', paidValue: 'Up to 25 watchlists (100 symbols each)' },
-  { feature: 'Price Alerts & Channels', freeValue: 'Up to 3 basic in-app alerts', paidValue: 'Up to 100 alerts + WhatsApp (where supported)' },
+  { feature: 'Price Alerts & Channels', freeValue: 'Up to 3 in-app alerts', paidValue: 'Up to 100 alerts + WhatsApp (separate opt-in consent)' },
   { feature: 'Portfolio Tracking (Manual Entry)', freeValue: '1 tracked portfolio (20 holdings)', paidValue: '10 tracked portfolios (500 holdings)' },
-  { feature: 'Risk Analysis & Daily Reports', freeValue: 'Essential Risk Disclosures', paidValue: 'Detailed Risk Analytics & Daily Reports' },
+  { feature: 'Risk Analysis & Daily Reports', freeValue: 'Basic Market Reports & Essential Risk', paidValue: 'Full IST Reports, Archive & Deep Risk Analytics' },
   { feature: 'Risk, Legal & Data Disclosures', freeValue: 'Always Included (Unrestricted)', paidValue: 'Always Included (Unrestricted)' },
 ];
 

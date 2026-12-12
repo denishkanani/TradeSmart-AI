@@ -22,6 +22,8 @@ import { StockChartsPage } from './pages/StockChartsPage';
 import { StockScreenerPage, type ScreenerTabMode } from './pages/StockScreenerPage';
 import { AiIntelligencePage } from './pages/AiIntelligencePage';
 import { RiskAnalysisPage } from './pages/RiskAnalysisPage';
+import { MarketReportsPage } from './pages/MarketReportsPage';
+import { NotificationsPage } from './pages/NotificationsPage';
 
 type AppRoute =
   | 'landing'
@@ -55,6 +57,7 @@ function resolveRouteFromHash(): AppRoute {
   ) {
     return raw;
   }
+  if (raw === 'daily-reports') return 'market-reports';
   return NAVIGATION_ITEMS.some((item) => item.id === raw) ? (raw as NavRouteId) : 'landing';
 }
 
@@ -274,6 +277,20 @@ function TradeSmartRouter() {
           onOpenStockChart={openStockChart}
         />
       )}
+      {activeRoute === 'market-reports' && (
+        <MarketReportsPage
+          previewTier={effectiveTier}
+          onNavigate={(route) => navigateTo(route)}
+          onOpenAuth={(mode) => navigateTo(mode)}
+        />
+      )}
+      {activeRoute === 'notifications' && (
+        <NotificationsPage
+          previewTier={effectiveTier}
+          onNavigate={(route) => navigateTo(route)}
+          onOpenAuth={(mode) => navigateTo(mode)}
+        />
+      )}
       {activeRoute === 'plans-pricing' && (
         <PlansUpgradePage
           previewTier={effectiveTier}
@@ -294,6 +311,8 @@ function TradeSmartRouter() {
         activeRoute !== 'stock-screener' &&
         activeRoute !== 'ai-intelligence' &&
         activeRoute !== 'risk-analysis' &&
+        activeRoute !== 'market-reports' &&
+        activeRoute !== 'notifications' &&
         activeRoute !== 'plans-pricing' &&
         activeRoute !== 'legal-trust' && (
           <ModulePlaceholderPage

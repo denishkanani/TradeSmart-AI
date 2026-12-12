@@ -30,10 +30,14 @@ import {
   type NavRouteId,
 } from '../../config/navigation';
 import { useAuth } from '../../context/AuthContext';
-import { fetchMarketOverview } from '../../services/apiClient';
+import {
+  fetchMarketOverview,
+  fetchNotificationsInboxApi,
+  markNotificationReadApi,
+} from '../../services/apiClient';
 import type { MarketOverviewResponseDto, SubscriptionTier } from '../../types/foundation';
 import { formatInrAmount } from '../../utils/dashboardModel';
-import { evaluateIndianMarketStatus } from '../../utils/marketStatus';
+import { evaluateIndianMarketStatus, formatIstTimestamp } from '../../utils/marketStatus';
 import { Dropdown } from '../ui/Dropdown';
 import { IconButton } from '../ui/Button';
 import { SearchInput } from '../ui/Inputs';
@@ -144,7 +148,7 @@ export function AppShell({
   onChangePreviewTier,
   children,
 }: AppShellProps) {
-  const { user, isAuthenticated, logout } = useAuth();
+  const { user, isAuthenticated, executeWithAuth, logout } = useAuth();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -160,6 +164,37 @@ export function AppShell({
       });
     return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setNotifications(INITIAL_NOTIFICATIONS);
+      return;
+    }
+    const controller = new AbortController();
+    executeWithAuth((token) =>
+      fetchNotificationsInboxApi(token, { channel: 'IN_APP', limit: 8 }, controller.signal),
+    )
+      .then((res) => {
+        if (res.items.length > 0) {
+          setNotifications(
+            res.items.map((item) => ({
+              id: item.id,
+              title: item.title,
+              message: item.message,
+              timestamp: formatIstTimestamp(item.createdAt),
+              category: item.category === 'SYSTEM_NOTIFICATION' ? 'SYSTEM' : 'ROADMAP',
+              unread: !item.readAt,
+            })),
+          );
+        } else {
+          setNotifications([]);
+        }
+      })
+      .catch(() => {
+        // Keep initial notices if notifications endpoint unavailable
+      });
+    return () => controller.abort();
+  }, [executeWithAuth, isAuthenticated]);
 
   useEffect(() => {
     if (!mobileDrawerOpen) return;
@@ -380,9 +415,20 @@ export function AppShell({
                   open={notificationsOpen}
                   items={notifications}
                   onClose={() => setNotificationsOpen(false)}
-                  onMarkAllRead={() =>
-                    setNotifications((prev) => prev.map((item) => ({ ...item, unread: false })))
-                  }
+                  onOpenCenter={() => onNavigate('notifications')}
+                  onMarkAllRead={() => {
+                    if (isAuthenticated) {
+                      const unreadIds = notifications.filter((n) => n.unread).map((n) => n.id);
+                      void Promise.all(
+                        unreadIds.map((id) =>
+                          executeWithAuth((token) => markNotificationReadApi(token, id)).catch(
+                            () => undefined,
+                          ),
+                        ),
+                      );
+                    }
+                    setNotifications((prev) => prev.map((item) => ({ ...item, unread: false })));
+                  }}
                 />
               </div>
 

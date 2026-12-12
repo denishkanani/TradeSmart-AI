@@ -415,6 +415,12 @@ export function MainDashboardPage({
           </SecondaryButton>
           <SecondaryButton
             size="sm"
+            onClick={() => onNavigate('market-reports')}
+          >
+            Daily IST Reports
+          </SecondaryButton>
+          <SecondaryButton
+            size="sm"
             leftIcon={<Layers className="h-3.5 w-3.5" aria-hidden="true" />}
             onClick={onOpenDesignSystem}
           >

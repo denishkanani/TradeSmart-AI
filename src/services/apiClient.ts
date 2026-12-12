@@ -1045,3 +1045,205 @@ export function generatePortfolioAiExplanationApi(
     { method: 'POST', body: input, accessToken },
   );
 }
+
+// Phase 11 — Daily Market Reports, IST Scheduling, Notifications & WhatsApp Consent APIs
+export function fetchLatestMarketReportApi(
+  reportType: import('../types/foundation').MarketReportTypeDto = 'POST_MARKET',
+  accessToken?: string | null,
+  signal?: AbortSignal,
+): Promise<{ report: import('../types/foundation').DailyMarketReportDto }> {
+  return apiRequest(`/reports/latest?reportType=${encodeURIComponent(reportType)}`, {
+    accessToken,
+    signal,
+  });
+}
+
+export function fetchMarketReportsListApi(
+  params?: {
+    reportType?: import('../types/foundation').MarketReportTypeDto;
+    limit?: number;
+  },
+  accessToken?: string | null,
+  signal?: AbortSignal,
+): Promise<{
+  items: import('../types/foundation').MarketReportSummaryItemDto[];
+  tierLimitApplied: number;
+  tier: import('../types/foundation').SubscriptionTier;
+}> {
+  const qs = new URLSearchParams();
+  if (params?.reportType) qs.set('reportType', params.reportType);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest(`/reports${suffix}`, { accessToken, signal });
+}
+
+export function fetchMarketReportByIdApi(
+  reportId: string,
+  accessToken?: string | null,
+  signal?: AbortSignal,
+): Promise<{ report: import('../types/foundation').DailyMarketReportDto }> {
+  return apiRequest(`/reports/${encodeURIComponent(reportId)}`, { accessToken, signal });
+}
+
+export function fetchReportScheduleApi(
+  signal?: AbortSignal,
+): Promise<{ schedule: import('../types/foundation').ReportScheduleOverviewDto }> {
+  return apiRequest('/reports/schedule', { signal });
+}
+
+export function generateMarketReportApi(
+  accessToken: string,
+  input: {
+    reportType: import('../types/foundation').MarketReportTypeDto;
+    includeAiSummary?: boolean;
+  },
+): Promise<{ report: import('../types/foundation').DailyMarketReportDto }> {
+  return apiRequest('/reports/generate', {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+export function fetchNotificationsInboxApi(
+  accessToken: string,
+  params?: {
+    channel?: import('../types/foundation').NotificationChannelDto;
+    category?: import('../types/foundation').NotificationCategoryDto;
+    unreadOnly?: boolean;
+    limit?: number;
+  },
+  signal?: AbortSignal,
+): Promise<{
+  items: import('../types/foundation').NotificationDeliveryDto[];
+  unreadCount: number;
+}> {
+  const qs = new URLSearchParams();
+  if (params?.channel) qs.set('channel', params.channel);
+  if (params?.category) qs.set('category', params.category);
+  if (params?.unreadOnly) qs.set('unreadOnly', 'true');
+  if (params?.limit) qs.set('limit', String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest(`/notifications${suffix}`, { accessToken, signal });
+}
+
+export function markNotificationReadApi(
+  accessToken: string,
+  notificationId: string,
+): Promise<{ notification: import('../types/foundation').NotificationDeliveryDto }> {
+  return apiRequest(`/notifications/${encodeURIComponent(notificationId)}/read`, {
+    method: 'PATCH',
+    accessToken,
+  });
+}
+
+export function fetchNotificationPreferencesApi(
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<{ preferences: import('../types/foundation').NotificationPreferencesDto }> {
+  return apiRequest('/notifications/preferences', { accessToken, signal });
+}
+
+export function updateNotificationPreferencesApi(
+  accessToken: string,
+  patch: Partial<
+    Omit<
+      import('../types/foundation').NotificationPreferencesDto,
+      'userId' | 'whatsappEligible' | 'whatsappBlockedReason' | 'updatedAt'
+    >
+  >,
+): Promise<{ preferences: import('../types/foundation').NotificationPreferencesDto }> {
+  return apiRequest('/notifications/preferences', {
+    method: 'PATCH',
+    body: patch,
+    accessToken,
+  });
+}
+
+export function fetchWhatsAppStatusApi(
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<{ status: import('../types/foundation').WhatsAppStatusSummaryDto }> {
+  return apiRequest('/notifications/whatsapp/status', { accessToken, signal });
+}
+
+export function fetchWhatsAppTemplatesApi(
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<{ templates: import('../types/foundation').WhatsAppTemplateDto[] }> {
+  return apiRequest('/notifications/whatsapp/templates', { accessToken, signal });
+}
+
+export function requestWhatsAppVerificationApi(
+  accessToken: string,
+  phoneNumber: string,
+): Promise<{
+  consent: import('../types/foundation').WhatsAppConsentDto;
+  challengeIssued: boolean;
+  expiresAt: string;
+  message: string;
+}> {
+  return apiRequest('/notifications/whatsapp/verify', {
+    method: 'POST',
+    body: { phoneNumber, source: 'WEB_SETTINGS' },
+    accessToken,
+  });
+}
+
+export function confirmWhatsAppVerificationApi(
+  accessToken: string,
+  verificationCode: string,
+): Promise<{
+  consent: import('../types/foundation').WhatsAppConsentDto;
+  verified: boolean;
+}> {
+  return apiRequest('/notifications/whatsapp/verify', {
+    method: 'POST',
+    body: { verificationCode, source: 'WEB_SETTINGS' },
+    accessToken,
+  });
+}
+
+export function submitWhatsAppConsentApi(
+  accessToken: string,
+  input: {
+    consentAccepted: boolean;
+    selectedCategories: import('../types/foundation').NotificationCategoryDto[];
+    consentSource?: string;
+  },
+): Promise<{ consent: import('../types/foundation').WhatsAppConsentDto }> {
+  return apiRequest('/notifications/whatsapp/consent', {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+export function revokeWhatsAppConsentApi(
+  accessToken: string,
+  deletePhone = false,
+): Promise<{
+  consent: import('../types/foundation').WhatsAppConsentDto;
+  revoked: boolean;
+}> {
+  return apiRequest(`/notifications/whatsapp/consent?deletePhone=${deletePhone ? 'true' : 'false'}`, {
+    method: 'DELETE',
+    accessToken,
+  });
+}
+
+export function sendTestWhatsAppApi(
+  accessToken: string,
+  templateId?: string,
+): Promise<{
+  delivery: import('../types/foundation').NotificationDeliveryDto;
+  deduplicated: boolean;
+  blockedReason: string | null;
+}> {
+  return apiRequest('/notifications/whatsapp/test', {
+    method: 'POST',
+    body: templateId ? { templateId } : {},
+    accessToken,
+  });
+}
+

@@ -14,7 +14,7 @@ export type NavRouteId =
   | 'portfolio'
   | 'risk-analysis'
   | 'plans-pricing'
-  | 'daily-reports'
+  | 'market-reports'
   | 'notifications'
   | 'settings'
   | 'legal-trust'
@@ -140,12 +140,12 @@ export const NAVIGATION_ITEMS: NavItemDefinition[] = [
     iconName: 'Crown',
   },
   {
-    id: 'daily-reports',
+    id: 'market-reports',
     label: 'Daily Reports',
     group: 'system',
-    tierAccess: 'PAID',
-    targetPhase: 'Phase 6',
-    description: 'Paid-tier daily NSE/BSE market wraps, risk summaries, and exportable portfolio reports.',
+    tierAccess: 'BOTH',
+    targetPhase: 'Phase 11 Active',
+    description: 'IST pre-market, post-market, and weekly NSE/BSE reports with verified breadth, technicals, and AI summaries.',
     iconName: 'FileText',
   },
   {
@@ -153,8 +153,8 @@ export const NAVIGATION_ITEMS: NavItemDefinition[] = [
     label: 'Notifications',
     group: 'system',
     tierAccess: 'BOTH',
-    targetPhase: 'Phase 6',
-    description: 'Limited alerts on Free tier; advanced price alerts and WhatsApp notifications (where supported) on Paid tier.',
+    targetPhase: 'Phase 11 Active',
+    description: 'In-app inbox, notification preferences, and explicit opt-in WhatsApp intelligence settings.',
     iconName: 'Bell',
   },
   {

@@ -367,3 +367,195 @@ export interface PortfolioPerformanceSnapshotEntity {
   metadata: Record<string, unknown>;
   createdAt: string;
 }
+
+// Phase 11: Daily Market Reports, Scheduling, Notifications & Explicit WhatsApp Consent
+export type MarketReportType = 'PRE_MARKET' | 'POST_MARKET' | 'WEEKLY_SUMMARY';
+export type MarketReportStatus = 'AVAILABLE' | 'UNAVAILABLE' | 'STALE';
+export type ReportGenerationMode = 'AI_ENHANCED' | 'DETERMINISTIC_FALLBACK' | 'UNAVAILABLE';
+
+export interface MarketReportEntity {
+  id: string;
+  reportType: MarketReportType;
+  reportDateIst: string;
+  scheduleKey: string;
+  status: MarketReportStatus;
+  generationMode: ReportGenerationMode;
+  sessionStatus: string;
+  dataFreshness: string;
+  providerId: string;
+  feedMode: string;
+  dataTimestamp: string | null;
+  expiresAt: string;
+  summaryHeadline: string;
+  reportPayload: Record<string, unknown>;
+  aiMetadata: Record<string, unknown>;
+  createdByUserId: string | null;
+  createdAt: string;
+}
+
+export type ScheduledJobStatus =
+  | 'PENDING'
+  | 'RUNNING'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'SKIPPED_HOLIDAY'
+  | 'DEAD_LETTER';
+
+export interface ScheduledReportJobEntity {
+  id: string;
+  jobKey: string;
+  reportType: MarketReportType;
+  scheduledForIst: string;
+  istDate: string;
+  status: ScheduledJobStatus;
+  attemptCount: number;
+  maxAttempts: number;
+  nextRetryAt: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  reportId: string | null;
+  lastErrorCode: string | null;
+  lastErrorMessage: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type NotificationChannel = 'IN_APP' | 'WHATSAPP';
+export type NotificationCategory =
+  | 'DAILY_MARKET_REPORT'
+  | 'WATCHLIST_ALERT'
+  | 'PORTFOLIO_ALERT'
+  | 'RISK_NOTIFICATION'
+  | 'SYSTEM_NOTIFICATION';
+
+export type DeliveryStatus =
+  | 'PENDING'
+  | 'QUEUED'
+  | 'SENT'
+  | 'DELIVERED'
+  | 'READ'
+  | 'FAILED'
+  | 'DEAD_LETTER'
+  | 'CANCELLED';
+
+export type ConsentStatus = 'PENDING_VERIFICATION' | 'OPTED_IN' | 'OPTED_OUT' | 'REVOKED';
+export type TemplateApprovalStatus =
+  | 'CONFIGURED'
+  | 'SUBMITTED'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'DISABLED';
+
+export interface NotificationPreferencesEntity {
+  id: string;
+  userId: string;
+  inAppEnabled: boolean;
+  whatsappEnabled: boolean;
+  dailyMarketReports: boolean;
+  preMarketReports: boolean;
+  postMarketReports: boolean;
+  weeklyReports: boolean;
+  watchlistAlerts: boolean;
+  portfolioAlerts: boolean;
+  riskNotifications: boolean;
+  systemNotifications: boolean;
+  quietHoursIst: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ConsentAuditEntry {
+  action:
+    | 'PHONE_SUBMITTED'
+    | 'PHONE_VERIFIED'
+    | 'CONSENT_GRANTED'
+    | 'CATEGORIES_UPDATED'
+    | 'CONSENT_REVOKED'
+    | 'OPTED_OUT';
+  timestamp: string;
+  source: string;
+  consentVersion: string;
+  categories: NotificationCategory[];
+  note: string;
+}
+
+export interface WhatsAppConsentEntity {
+  id: string;
+  userId: string;
+  phoneHash: string;
+  phoneEncrypted: string;
+  phoneMasked: string;
+  phoneVerified: boolean;
+  verificationCodeHash: string | null;
+  verificationExpiresAt: string | null;
+  verificationAttempts: number;
+  phoneVerifiedAt: string | null;
+  consentStatus: ConsentStatus;
+  consentGiven: boolean;
+  consentTimestamp: string | null;
+  consentSource: string | null;
+  consentVersion: string;
+  selectedCategories: NotificationCategory[];
+  optOutStatus: boolean;
+  revokedAt: string | null;
+  auditHistory: ConsentAuditEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WhatsAppTemplateRegistryEntity {
+  id: string;
+  templateId: string;
+  templateName: string;
+  language: string;
+  category: string;
+  approvalStatus: TemplateApprovalStatus;
+  templateVersion: string;
+  variableSchema: Record<string, unknown>;
+  bodyPreview: string;
+  providerTemplateRef: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NotificationDeliveryEntity {
+  id: string;
+  userId: string;
+  channel: NotificationChannel;
+  category: NotificationCategory;
+  title: string;
+  message: string;
+  templateId: string | null;
+  destinationRef: string | null;
+  idempotencyKey: string;
+  payloadMetadata: Record<string, unknown>;
+  deliveryStatus: DeliveryStatus;
+  providerMessageId: string | null;
+  attemptCount: number;
+  maxAttempts: number;
+  nextRetryAt: string | null;
+  expiresAt: string | null;
+  readAt: string | null;
+  sentAt: string | null;
+  deliveredAt: string | null;
+  failedAt: string | null;
+  lastErrorCategory: string | null;
+  lastErrorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NotificationWebhookEventEntity {
+  id: string;
+  providerId: string;
+  eventId: string;
+  providerMessageId: string | null;
+  eventType: string;
+  signatureValid: boolean;
+  eventTimestamp: string;
+  processingStatus: 'PROCESSED' | 'DUPLICATE_IGNORED' | 'UNMATCHED' | 'REJECTED';
+  payloadSanitized: Record<string, unknown>;
+  receivedAt: string;
+}
+

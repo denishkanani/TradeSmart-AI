@@ -43,6 +43,9 @@ export class UnconfiguredRepository implements PersistenceRepository {
   async updateUserRole(): Promise<never> {
     failUnconfigured();
   }
+  async listUsers(): Promise<never> {
+    failUnconfigured();
+  }
 
   async createRefreshSession(): Promise<never> {
     failUnconfigured();
@@ -268,6 +271,91 @@ export class UnconfiguredRepository implements PersistenceRepository {
     failUnconfigured();
   }
   async deleteRiskReportHistory(): Promise<never> {
+    failUnconfigured();
+  }
+
+  async createOrGetMarketReportByScheduleKey(): Promise<never> {
+    failUnconfigured();
+  }
+  async upsertMarketReport(): Promise<never> {
+    failUnconfigured();
+  }
+  async listMarketReports(): Promise<never> {
+    failUnconfigured();
+  }
+  async getMarketReportById(): Promise<never> {
+    failUnconfigured();
+  }
+  async getLatestMarketReport(): Promise<never> {
+    failUnconfigured();
+  }
+
+  async createOrAcquireScheduledReportJob(): Promise<never> {
+    failUnconfigured();
+  }
+  async updateScheduledReportJob(): Promise<never> {
+    failUnconfigured();
+  }
+  async listScheduledReportJobs(): Promise<never> {
+    failUnconfigured();
+  }
+  async getScheduledReportJobByKey(): Promise<never> {
+    failUnconfigured();
+  }
+
+  async getNotificationPreferences(): Promise<never> {
+    failUnconfigured();
+  }
+  async upsertNotificationPreferences(): Promise<never> {
+    failUnconfigured();
+  }
+
+  async getWhatsAppConsentByUserId(): Promise<never> {
+    failUnconfigured();
+  }
+  async findWhatsAppConsentsByPhoneHash(): Promise<never> {
+    failUnconfigured();
+  }
+  async upsertWhatsAppConsent(): Promise<never> {
+    failUnconfigured();
+  }
+  async deleteWhatsAppConsent(): Promise<never> {
+    failUnconfigured();
+  }
+
+  async listWhatsAppTemplates(): Promise<never> {
+    failUnconfigured();
+  }
+  async getWhatsAppTemplate(): Promise<never> {
+    failUnconfigured();
+  }
+  async upsertWhatsAppTemplate(): Promise<never> {
+    failUnconfigured();
+  }
+
+  async createNotificationDeliveryIdempotent(): Promise<never> {
+    failUnconfigured();
+  }
+  async updateNotificationDelivery(): Promise<never> {
+    failUnconfigured();
+  }
+  async getNotificationDeliveryById(): Promise<never> {
+    failUnconfigured();
+  }
+  async getNotificationDeliveryByProviderMessageId(): Promise<never> {
+    failUnconfigured();
+  }
+  async listUserNotificationDeliveries(): Promise<never> {
+    failUnconfigured();
+  }
+  async markNotificationRead(): Promise<never> {
+    failUnconfigured();
+  }
+  async listPendingRetryDeliveries(): Promise<never> {
+    failUnconfigured();
+  }
+
+  async recordWebhookEventIfNew(): Promise<never> {
     failUnconfigured();
   }
 }

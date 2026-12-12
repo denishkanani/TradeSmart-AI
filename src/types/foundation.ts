@@ -1930,3 +1930,322 @@ export interface PortfolioAiExplanationResponseDto {
     hasTransactions: boolean;
   };
 }
+
+// Phase 11 — Daily Market Reports, IST Scheduling & WhatsApp Intelligence DTOs
+export type MarketReportTypeDto = 'PRE_MARKET' | 'POST_MARKET' | 'WEEKLY_SUMMARY';
+export type MarketReportStatusDto = 'AVAILABLE' | 'UNAVAILABLE' | 'STALE';
+export type ReportGenerationModeDto = 'AI_ENHANCED' | 'DETERMINISTIC_FALLBACK' | 'UNAVAILABLE';
+
+export interface BenchmarkSnapshotDto {
+  indexId: string;
+  name: string;
+  exchange: ExchangeCode;
+  lastPrice: number | null;
+  previousClose: number | null;
+  change: number | null;
+  changePercent: number | null;
+  dataTimestamp: string | null;
+  freshness: string;
+}
+
+export interface SectorPerformanceItemDto {
+  sector: string;
+  averageChangePercent: number;
+  stockCount: number;
+  advancingCount: number;
+  decliningCount: number;
+}
+
+export interface DailyMarketReportDto {
+  id: string;
+  reportType: MarketReportTypeDto;
+  reportDateIst: string;
+  scheduleKey: string;
+  status: MarketReportStatusDto;
+  generationMode: ReportGenerationModeDto;
+  generatedAt: string;
+  expiresAt: string;
+  isStale: boolean;
+  staleReason: string | null;
+  tierView: SubscriptionTier;
+  cached: boolean;
+  headline: string;
+  summaryText: string;
+  marketOverview: {
+    available: boolean;
+    nifty50: BenchmarkSnapshotDto | null;
+    sensex: BenchmarkSnapshotDto | null;
+    bankNifty: BenchmarkSnapshotDto | null;
+    allIndices: BenchmarkSnapshotDto[];
+    marketSession: string;
+    sessionLabel: string;
+    exchangeCalendarNotice: string;
+    dataSource: string;
+    feedMode: string;
+    dataFreshness: string;
+    lastUpdatedAt: string | null;
+  };
+  marketBreadth: {
+    available: boolean;
+    advancing: number | null;
+    declining: number | null;
+    unchanged: number | null;
+    advanceDeclineRatio: number | null;
+    totalEvaluated: number;
+    exchangeCoverage: string;
+    unavailableReason: string | null;
+  };
+  sectorIntelligence: {
+    available: boolean;
+    strongestSectors: SectorPerformanceItemDto[];
+    weakestSectors: SectorPerformanceItemDto[];
+    benchmarkComparisonNote: string;
+    unavailableReason: string | null;
+  };
+  technicalIntelligence: {
+    available: boolean;
+    trendObservations: string[];
+    movingAverageContext: string[];
+    rsiContext: string[];
+    volumeObservations: string[];
+    volatilityObservations: string[];
+    drawdownContext: string[];
+    keyLevels: Array<{
+      instrumentId: string;
+      lastPrice: number | null;
+      sma20: number | null;
+      sma50: number | null;
+      rsi14: number | null;
+      annualizedVolatilityPct: number | null;
+    }>;
+    unavailableReason: string | null;
+  };
+  importantObservations: {
+    available: boolean;
+    screenerHighlights: Array<{
+      instrumentId: string;
+      symbol: string;
+      exchange: ExchangeCode;
+      changePercent: number | null;
+      note: string;
+    }>;
+    intelligenceFeedItems: Array<{
+      category: string;
+      instrumentId: string;
+      headline: string;
+      deterministicFact: string;
+    }>;
+    riskObservations: string[];
+    newsHighlights: {
+      configured: boolean;
+      message: string;
+      items: Array<{
+        title: string;
+        source: string;
+        publishedAt: string;
+        url: string;
+      }>;
+    };
+  };
+  riskAndLimitations: {
+    dataSource: string;
+    providerId: string;
+    feedMode: string;
+    dataFreshness: string;
+    dataTimestamp: string | null;
+    missingInformation: string[];
+    providerLimitations: string[];
+    calculationMethodology: string[];
+    mandatoryDisclosure: string;
+  };
+  aiEnhancement: {
+    requested: boolean;
+    applied: boolean;
+    mode: ReportGenerationModeDto;
+    providerId: string;
+    modelId: string;
+    headline: string | null;
+    executiveSummary: string | null;
+    marketOverviewNarrative: string | null;
+    technicalNarrative: string | null;
+    riskNarrative: string | null;
+    keyTakeaways: string[];
+    evidenceIdsUsed: string[];
+    fallbackReason: string | null;
+  };
+  evidenceSources: EvidenceReferenceDto[];
+  restrictedSectionsForFreeTier: string[];
+}
+
+export interface MarketReportSummaryItemDto {
+  id: string;
+  reportType: MarketReportTypeDto;
+  reportDateIst: string;
+  status: MarketReportStatusDto;
+  generationMode: ReportGenerationModeDto;
+  headline: string;
+  summaryText: string;
+  dataFreshness: string;
+  feedMode: string;
+  generatedAt: string;
+  expiresAt: string;
+  isStale: boolean;
+}
+
+export interface ReportScheduleOverviewDto {
+  timezone: 'Asia/Kolkata';
+  currentIstDate: string;
+  currentIstTime: string;
+  isTradingDay: boolean;
+  holidayName: string | null;
+  sessionStatus: string;
+  slots: Array<{
+    reportType: MarketReportTypeDto;
+    label: string;
+    istTime: string;
+    frequency: string;
+    lastJobStatus: string;
+    lastRunIstDate: string | null;
+    lastReportId: string | null;
+    nextScheduledIst: string;
+  }>;
+  recentJobs: Array<{
+    id: string;
+    jobKey: string;
+    reportType: MarketReportTypeDto;
+    scheduledForIst: string;
+    istDate: string;
+    status: string;
+    attemptCount: number;
+    maxAttempts: number;
+    reportId: string | null;
+    lastErrorCode: string | null;
+    lastErrorMessage: string | null;
+    completedAt: string | null;
+  }>;
+}
+
+export type NotificationChannelDto = 'IN_APP' | 'WHATSAPP';
+export type NotificationCategoryDto =
+  | 'DAILY_MARKET_REPORT'
+  | 'WATCHLIST_ALERT'
+  | 'PORTFOLIO_ALERT'
+  | 'RISK_NOTIFICATION'
+  | 'SYSTEM_NOTIFICATION';
+
+export type DeliveryStatusDto =
+  | 'PENDING'
+  | 'QUEUED'
+  | 'SENT'
+  | 'DELIVERED'
+  | 'READ'
+  | 'FAILED'
+  | 'DEAD_LETTER'
+  | 'CANCELLED';
+
+export type TemplateApprovalStatusDto =
+  | 'CONFIGURED'
+  | 'SUBMITTED'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'DISABLED';
+
+export interface NotificationDeliveryDto {
+  id: string;
+  channel: NotificationChannelDto;
+  category: NotificationCategoryDto;
+  title: string;
+  message: string;
+  templateId: string | null;
+  destinationMasked: string | null;
+  deliveryStatus: DeliveryStatusDto;
+  attemptCount: number;
+  maxAttempts: number;
+  nextRetryAt: string | null;
+  expiresAt: string | null;
+  readAt: string | null;
+  sentAt: string | null;
+  deliveredAt: string | null;
+  failedAt: string | null;
+  lastErrorCategory: string | null;
+  lastErrorMessage: string | null;
+  createdAt: string;
+}
+
+export interface NotificationPreferencesDto {
+  userId: string;
+  inAppEnabled: boolean;
+  whatsappEnabled: boolean;
+  whatsappEligible: boolean;
+  whatsappBlockedReason: string | null;
+  dailyMarketReports: boolean;
+  preMarketReports: boolean;
+  postMarketReports: boolean;
+  weeklyReports: boolean;
+  watchlistAlerts: boolean;
+  portfolioAlerts: boolean;
+  riskNotifications: boolean;
+  systemNotifications: boolean;
+  quietHoursIst: string | null;
+  updatedAt: string;
+}
+
+export interface WhatsAppConsentDto {
+  configured: boolean;
+  phoneMasked: string | null;
+  phoneVerified: boolean;
+  phoneVerifiedAt: string | null;
+  verificationPending: boolean;
+  verificationExpiresAt: string | null;
+  verificationAttemptsRemaining: number;
+  consentStatus: 'PENDING_VERIFICATION' | 'OPTED_IN' | 'OPTED_OUT' | 'REVOKED' | 'NOT_ENROLLED';
+  consentGiven: boolean;
+  consentTimestamp: string | null;
+  consentSource: string | null;
+  consentVersion: string | null;
+  selectedCategories: NotificationCategoryDto[];
+  optOutStatus: boolean;
+  revokedAt: string | null;
+  auditHistory: Array<{
+    action: string;
+    timestamp: string;
+    source: string;
+    consentVersion: string;
+    categories: NotificationCategoryDto[];
+    note: string;
+  }>;
+}
+
+export interface WhatsAppTemplateDto {
+  id: string;
+  templateId: string;
+  templateName: string;
+  language: string;
+  category: string;
+  approvalStatus: TemplateApprovalStatusDto;
+  approvedForDispatch: boolean;
+  templateVersion: string;
+  variableSchema: Record<string, unknown>;
+  bodyPreview: string;
+  providerTemplateRef: string | null;
+  updatedAt: string;
+}
+
+export interface WhatsAppStatusSummaryDto {
+  providerId: string;
+  providerName: string;
+  providerConfigured: boolean;
+  providerOperational: boolean;
+  statusCode: 'READY' | 'WHATSAPP_NOT_CONFIGURED';
+  statusMessage: string;
+  boundaryNotice: string;
+  consent: WhatsAppConsentDto;
+  templateSummary: {
+    total: number;
+    approved: number;
+    configuredNotSubmitted: number;
+    submitted: number;
+    rejectedOrDisabled: number;
+  };
+}
+

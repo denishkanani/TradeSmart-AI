@@ -85,6 +85,62 @@ export const portfolioAlertTypeEnum = pgEnum('portfolio_alert_type', [
   'DATA_STALE_OR_UNAVAILABLE',
 ]);
 
+// Phase 11 Enums
+export const marketReportTypeEnum = pgEnum('market_report_type', [
+  'PRE_MARKET',
+  'POST_MARKET',
+  'WEEKLY_SUMMARY',
+]);
+export const marketReportStatusEnum = pgEnum('market_report_status', [
+  'AVAILABLE',
+  'UNAVAILABLE',
+  'STALE',
+]);
+export const reportGenerationModeEnum = pgEnum('report_generation_mode', [
+  'AI_ENHANCED',
+  'DETERMINISTIC_FALLBACK',
+  'UNAVAILABLE',
+]);
+export const scheduledJobStatusEnum = pgEnum('scheduled_job_status', [
+  'PENDING',
+  'RUNNING',
+  'COMPLETED',
+  'FAILED',
+  'SKIPPED_HOLIDAY',
+  'DEAD_LETTER',
+]);
+export const notificationChannelEnum = pgEnum('notification_channel', ['IN_APP', 'WHATSAPP']);
+export const notificationCategoryEnum = pgEnum('notification_category', [
+  'DAILY_MARKET_REPORT',
+  'WATCHLIST_ALERT',
+  'PORTFOLIO_ALERT',
+  'RISK_NOTIFICATION',
+  'SYSTEM_NOTIFICATION',
+]);
+export const deliveryStatusEnum = pgEnum('delivery_status', [
+  'PENDING',
+  'QUEUED',
+  'SENT',
+  'DELIVERED',
+  'READ',
+  'FAILED',
+  'DEAD_LETTER',
+  'CANCELLED',
+]);
+export const consentStatusEnum = pgEnum('whatsapp_consent_status', [
+  'PENDING_VERIFICATION',
+  'OPTED_IN',
+  'OPTED_OUT',
+  'REVOKED',
+]);
+export const templateApprovalStatusEnum = pgEnum('whatsapp_template_approval_status', [
+  'CONFIGURED',
+  'SUBMITTED',
+  'APPROVED',
+  'REJECTED',
+  'DISABLED',
+]);
+
 export const users = pgTable(
   'users',
   {
@@ -515,5 +571,237 @@ export const portfolioPerformanceSnapshots = pgTable(
       table.snapshotDate,
     ),
     index('portfolio_perf_snapshots_user_idx').on(table.userId, table.snapshotDate),
+  ],
+);
+
+// Phase 11: Daily Market Reports, Scheduling, Notifications & WhatsApp Consent
+export const marketReports = pgTable(
+  'market_reports',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    reportType: marketReportTypeEnum('report_type').notNull(),
+    reportDateIst: varchar('report_date_ist', { length: 10 }).notNull(),
+    scheduleKey: varchar('schedule_key', { length: 100 }).notNull(),
+    status: marketReportStatusEnum('status').notNull(),
+    generationMode: reportGenerationModeEnum('generation_mode').notNull(),
+    sessionStatus: varchar('session_status', { length: 32 }).notNull(),
+    dataFreshness: varchar('data_freshness', { length: 24 }).notNull(),
+    providerId: varchar('provider_id', { length: 64 }).notNull(),
+    feedMode: varchar('feed_mode', { length: 24 }).notNull(),
+    dataTimestamp: timestamp('data_timestamp', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    summaryHeadline: varchar('summary_headline', { length: 240 }).notNull(),
+    reportPayload: jsonb('report_payload').$type<Record<string, unknown>>().notNull(),
+    aiMetadata: jsonb('ai_metadata')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    createdByUserId: uuid('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('market_reports_schedule_key_idx').on(table.scheduleKey),
+    index('market_reports_type_date_idx').on(table.reportType, table.reportDateIst),
+    index('market_reports_created_at_idx').on(table.createdAt),
+  ],
+);
+
+export const scheduledReportJobs = pgTable(
+  'scheduled_report_jobs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    jobKey: varchar('job_key', { length: 100 }).notNull(),
+    reportType: marketReportTypeEnum('report_type').notNull(),
+    scheduledForIst: varchar('scheduled_for_ist', { length: 32 }).notNull(),
+    istDate: varchar('ist_date', { length: 10 }).notNull(),
+    status: scheduledJobStatusEnum('status').notNull().default('PENDING'),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(3),
+    nextRetryAt: timestamp('next_retry_at', { withTimezone: true }),
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    reportId: uuid('report_id').references(() => marketReports.id, { onDelete: 'set null' }),
+    lastErrorCode: varchar('last_error_code', { length: 64 }),
+    lastErrorMessage: varchar('last_error_message', { length: 500 }),
+    metadata: jsonb('metadata')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('scheduled_report_jobs_key_idx').on(table.jobKey),
+    index('scheduled_report_jobs_status_retry_idx').on(table.status, table.nextRetryAt),
+    index('scheduled_report_jobs_ist_date_idx').on(table.istDate, table.reportType),
+    check('scheduled_report_jobs_attempts_non_neg', sql`${table.attemptCount} >= 0`),
+    check('scheduled_report_jobs_max_attempts_pos', sql`${table.maxAttempts} >= 1`),
+  ],
+);
+
+export const notificationPreferences = pgTable(
+  'notification_preferences',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    inAppEnabled: boolean('in_app_enabled').notNull().default(true),
+    whatsappEnabled: boolean('whatsapp_enabled').notNull().default(false),
+    dailyMarketReports: boolean('daily_market_reports').notNull().default(true),
+    preMarketReports: boolean('pre_market_reports').notNull().default(false),
+    postMarketReports: boolean('post_market_reports').notNull().default(true),
+    weeklyReports: boolean('weekly_reports').notNull().default(true),
+    watchlistAlerts: boolean('watchlist_alerts').notNull().default(true),
+    portfolioAlerts: boolean('portfolio_alerts').notNull().default(true),
+    riskNotifications: boolean('risk_notifications').notNull().default(true),
+    systemNotifications: boolean('system_notifications').notNull().default(true),
+    quietHoursIst: varchar('quiet_hours_ist', { length: 32 }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('notification_preferences_user_unique_idx').on(table.userId)],
+);
+
+export const whatsappConsents = pgTable(
+  'whatsapp_consents',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    phoneHash: varchar('phone_hash', { length: 128 }).notNull(),
+    phoneEncrypted: text('phone_encrypted').notNull(),
+    phoneMasked: varchar('phone_masked', { length: 32 }).notNull(),
+    phoneVerified: boolean('phone_verified').notNull().default(false),
+    verificationCodeHash: varchar('verification_code_hash', { length: 128 }),
+    verificationExpiresAt: timestamp('verification_expires_at', { withTimezone: true }),
+    verificationAttempts: integer('verification_attempts').notNull().default(0),
+    phoneVerifiedAt: timestamp('phone_verified_at', { withTimezone: true }),
+    consentStatus: consentStatusEnum('consent_status').notNull().default('PENDING_VERIFICATION'),
+    consentGiven: boolean('consent_given').notNull().default(false),
+    consentTimestamp: timestamp('consent_timestamp', { withTimezone: true }),
+    consentSource: varchar('consent_source', { length: 80 }),
+    consentVersion: varchar('consent_version', { length: 32 }).notNull().default('2026-11-v1'),
+    selectedCategories: jsonb('selected_categories')
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    optOutStatus: boolean('opt_out_status').notNull().default(false),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    auditHistory: jsonb('audit_history')
+      .$type<Array<Record<string, unknown>>>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('whatsapp_consents_user_unique_idx').on(table.userId),
+    index('whatsapp_consents_phone_hash_idx').on(table.phoneHash),
+    index('whatsapp_consents_status_idx').on(table.consentStatus),
+    check('whatsapp_consents_attempts_non_neg', sql`${table.verificationAttempts} >= 0`),
+  ],
+);
+
+export const whatsappTemplateRegistry = pgTable(
+  'whatsapp_template_registry',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    templateId: varchar('template_id', { length: 100 }).notNull(),
+    templateName: varchar('template_name', { length: 120 }).notNull(),
+    language: varchar('language', { length: 16 }).notNull().default('en'),
+    category: varchar('category', { length: 32 }).notNull().default('UTILITY'),
+    approvalStatus: templateApprovalStatusEnum('approval_status').notNull().default('CONFIGURED'),
+    templateVersion: varchar('template_version', { length: 32 }).notNull().default('1.0'),
+    variableSchema: jsonb('variable_schema')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    bodyPreview: text('body_preview').notNull().default(''),
+    providerTemplateRef: varchar('provider_template_ref', { length: 128 }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('whatsapp_templates_unique_idx').on(
+      table.templateId,
+      table.language,
+      table.templateVersion,
+    ),
+    index('whatsapp_templates_status_idx').on(table.approvalStatus),
+  ],
+);
+
+export const notificationDeliveries = pgTable(
+  'notification_deliveries',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    channel: notificationChannelEnum('channel').notNull(),
+    category: notificationCategoryEnum('category').notNull(),
+    title: varchar('title', { length: 180 }).notNull(),
+    message: varchar('message', { length: 1200 }).notNull(),
+    templateId: varchar('template_id', { length: 100 }),
+    destinationRef: varchar('destination_ref', { length: 64 }),
+    idempotencyKey: varchar('idempotency_key', { length: 180 }).notNull(),
+    payloadMetadata: jsonb('payload_metadata')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    deliveryStatus: deliveryStatusEnum('delivery_status').notNull().default('PENDING'),
+    providerMessageId: varchar('provider_message_id', { length: 160 }),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(3),
+    nextRetryAt: timestamp('next_retry_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    readAt: timestamp('read_at', { withTimezone: true }),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+    failedAt: timestamp('failed_at', { withTimezone: true }),
+    lastErrorCategory: varchar('last_error_category', { length: 64 }),
+    lastErrorMessage: varchar('last_error_message', { length: 500 }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('notification_deliveries_idempotency_idx').on(
+      table.userId,
+      table.channel,
+      table.idempotencyKey,
+    ),
+    index('notification_deliveries_user_created_idx').on(table.userId, table.createdAt),
+    index('notification_deliveries_provider_msg_idx').on(table.providerMessageId),
+    index('notification_deliveries_status_idx').on(table.deliveryStatus),
+    check('notification_deliveries_attempts_non_neg', sql`${table.attemptCount} >= 0`),
+    check('notification_deliveries_max_attempts_pos', sql`${table.maxAttempts} >= 1`),
+  ],
+);
+
+export const notificationWebhookEvents = pgTable(
+  'notification_webhook_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    providerId: varchar('provider_id', { length: 64 }).notNull(),
+    eventId: varchar('event_id', { length: 180 }).notNull(),
+    providerMessageId: varchar('provider_message_id', { length: 160 }),
+    eventType: varchar('event_type', { length: 64 }).notNull(),
+    signatureValid: boolean('signature_valid').notNull(),
+    eventTimestamp: timestamp('event_timestamp', { withTimezone: true }).notNull(),
+    processingStatus: varchar('processing_status', { length: 32 }).notNull(),
+    payloadSanitized: jsonb('payload_sanitized')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    receivedAt: timestamp('received_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('notification_webhook_events_provider_event_idx').on(
+      table.providerId,
+      table.eventId,
+    ),
+    index('notification_webhook_events_msg_idx').on(table.providerMessageId),
   ],
 );

@@ -35,6 +35,7 @@ import {
 import type { PortfolioTransactionType } from '../models/entities';
 import { AiServiceError } from '../services/ai/ai.errors';
 import type { MarketDataService } from '../services/market_data/marketData.service';
+import type { NotificationService } from '../services/notifications/notification.service';
 import { calculatePortfolioTrackingSummary } from '../services/portfolio/portfolio.calculator';
 import type { PortfolioIntelligenceService } from '../services/portfolio/portfolio.intelligence.service';
 import { MANDATORY_PORTFOLIO_DISCLAIMER } from '../services/portfolio/portfolio.intelligence.types';
@@ -52,6 +53,7 @@ export function createPortfolioRouter(
   repository: PersistenceRepository,
   marketDataService?: MarketDataService,
   portfolioIntelligence?: PortfolioIntelligenceService,
+  notificationService?: NotificationService,
 ): Router {
   const router = Router();
   const authGuard = createAuthGuard(authService);
@@ -1037,6 +1039,17 @@ export function createPortfolioRouter(
           portfolio,
           userId: req.auth!.userId,
         });
+
+        if (notificationService && evaluation.newlyTriggeredEvents.length > 0) {
+          await notificationService
+            .dispatchPortfolioAlertNotification({
+              userId: req.auth!.userId,
+              tier: req.auth!.tier,
+              portfolioName: portfolio.name,
+              evaluation,
+            })
+            .catch(() => undefined);
+        }
 
         res.status(200).json(createSuccessResponse(evaluation));
       } catch (error) {

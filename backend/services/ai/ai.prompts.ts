@@ -415,3 +415,52 @@ export function buildPortfolioExplanationPrompt(input: {
     userPrompt: parts.join('\n\n'),
   };
 }
+
+// ---------------------------------------------------------------------------
+// 7. Phase 11 Daily Market Report Narrative Synthesis Prompt & Schema
+// ---------------------------------------------------------------------------
+
+export const PHASE11_REPORT_SYNTHESIS_SCHEMA: AiJsonSchemaNode = {
+  type: 'OBJECT',
+  required: [
+    'headline',
+    'executiveSummary',
+    'marketOverviewNarrative',
+    'technicalNarrative',
+    'riskNarrative',
+    'keyTakeaways',
+    'evidenceIds',
+  ],
+  properties: {
+    headline: { type: 'STRING' },
+    executiveSummary: { type: 'STRING' },
+    marketOverviewNarrative: { type: 'STRING' },
+    technicalNarrative: { type: 'STRING' },
+    riskNarrative: { type: 'STRING' },
+    keyTakeaways: { type: 'ARRAY', items: { type: 'STRING' } },
+    evidenceIds: { type: 'ARRAY', items: { type: 'STRING' } },
+  },
+};
+
+export function buildPhase11ReportSynthesisPrompt(input: {
+  reportType: string;
+  reportDateIst: string;
+  deterministicFactsJson: Record<string, unknown>;
+  bundle: EvidenceBundle;
+}): { systemInstruction: string; userPrompt: string } {
+  return {
+    systemInstruction: BASE_SYSTEM_RULES,
+    userPrompt: [
+      `Synthesize readable, neutral, strictly non-advisory narrative sections for the TradeSmart AI ${input.reportType} report (${input.reportDateIst} IST).`,
+      'STRICT PHASE 11 REPORT RULES:',
+      '- Explain ONLY verified index moves, breadth counts, sector aggregates, technical observations, risk observations, and verified news inside the payloads below.',
+      '- If breadth, sectors, or news are marked unavailable, state clearly that they are unavailable and NEVER estimate or invent missing numbers.',
+      '- NEVER alter deterministic numbers or guarantee future market direction.',
+      '- NEVER issue Buy, Sell, Hold, or personalized trading instructions.',
+      '- Cite matching evidenceIds from <VERIFIED_EVIDENCE_JSON>.',
+      `<DETERMINISTIC_REPORT_FACTS_JSON>\n${JSON.stringify(input.deterministicFactsJson)}\n</DETERMINISTIC_REPORT_FACTS_JSON>`,
+      `<VERIFIED_EVIDENCE_JSON>\n${serializeEvidenceForPrompt(input.bundle)}\n</VERIFIED_EVIDENCE_JSON>`,
+    ].join('\n\n'),
+  };
+}
+

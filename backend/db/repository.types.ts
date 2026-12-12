@@ -12,6 +12,17 @@ import type {
   AiUsageStatus,
   AuditLogEntity,
   AuthActionTokenEntity,
+  ConsentAuditEntry,
+  ConsentStatus,
+  DeliveryStatus,
+  MarketReportEntity,
+  MarketReportStatus,
+  MarketReportType,
+  NotificationCategory,
+  NotificationChannel,
+  NotificationDeliveryEntity,
+  NotificationPreferencesEntity,
+  NotificationWebhookEventEntity,
   PortfolioAlertEventEntity,
   PortfolioAlertRuleEntity,
   PortfolioAlertType,
@@ -20,20 +31,26 @@ import type {
   PortfolioTransactionEntity,
   PortfolioTransactionType,
   RefreshSessionEntity,
+  ReportGenerationMode,
   RiskReportHistoryEntity,
   RiskReportType,
   SavedScreenerEntity,
   SavedScreenerFilterRule,
+  ScheduledJobStatus,
+  ScheduledReportJobEntity,
   ScreenerExchangeScope,
   ScreenerLogicalOperator,
   SubscriptionStatus,
   SubscriptionTier,
+  TemplateApprovalStatus,
   TrackedHoldingEntity,
   UserEntity,
   UserRole,
   UserSubscriptionEntity,
   WatchlistEntity,
   WatchlistItemEntity,
+  WhatsAppConsentEntity,
+  WhatsAppTemplateRegistryEntity,
 } from '../models/entities';
 
 export class RepositoryError extends Error {
@@ -76,6 +93,10 @@ export interface PersistenceRepository {
   updateUserPassword(userId: string, passwordHash: string): Promise<void>;
   markUserEmailVerified(userId: string, verifiedAt: string): Promise<void>;
   updateUserRole(userId: string, role: UserRole): Promise<UserEntity | null>;
+  listUsers(
+    limit: number,
+    offset: number,
+  ): Promise<Array<{ id: string; subscriptionTier: SubscriptionTier }>>;
 
   // Refresh Sessions
   createRefreshSession(input: {
@@ -395,4 +416,193 @@ export interface PersistenceRepository {
   listUserRiskReportHistory(userId: string, limit: number): Promise<RiskReportHistoryEntity[]>;
   getRiskReportHistoryById(id: string): Promise<RiskReportHistoryEntity | null>;
   deleteRiskReportHistory(id: string, userId: string): Promise<boolean>;
+
+  // Phase 11: Daily Market Reports & IST Scheduling
+  createOrGetMarketReportByScheduleKey(input: {
+    reportType: MarketReportType;
+    reportDateIst: string;
+    scheduleKey: string;
+    status: MarketReportStatus;
+    generationMode: ReportGenerationMode;
+    sessionStatus: string;
+    dataFreshness: string;
+    providerId: string;
+    feedMode: string;
+    dataTimestamp: string | null;
+    expiresAt: string;
+    summaryHeadline: string;
+    reportPayload: Record<string, unknown>;
+    aiMetadata: Record<string, unknown>;
+    createdByUserId: string | null;
+  }): Promise<{ created: boolean; report: MarketReportEntity }>;
+  upsertMarketReport(input: {
+    reportType: MarketReportType;
+    reportDateIst: string;
+    scheduleKey: string;
+    status: MarketReportStatus;
+    generationMode: ReportGenerationMode;
+    sessionStatus: string;
+    dataFreshness: string;
+    providerId: string;
+    feedMode: string;
+    dataTimestamp: string | null;
+    expiresAt: string;
+    summaryHeadline: string;
+    reportPayload: Record<string, unknown>;
+    aiMetadata: Record<string, unknown>;
+    createdByUserId: string | null;
+  }): Promise<MarketReportEntity>;
+  listMarketReports(options?: {
+    reportType?: MarketReportType;
+    limit?: number;
+    offset?: number;
+  }): Promise<MarketReportEntity[]>;
+  getMarketReportById(reportId: string): Promise<MarketReportEntity | null>;
+  getLatestMarketReport(reportType?: MarketReportType): Promise<MarketReportEntity | null>;
+
+  createOrAcquireScheduledReportJob(input: {
+    jobKey: string;
+    reportType: MarketReportType;
+    scheduledForIst: string;
+    istDate: string;
+    maxAttempts: number;
+    metadata?: Record<string, unknown>;
+  }): Promise<{ acquired: boolean; job: ScheduledReportJobEntity }>;
+  updateScheduledReportJob(
+    jobId: string,
+    patch: {
+      status?: ScheduledJobStatus;
+      attemptCount?: number;
+      nextRetryAt?: string | null;
+      startedAt?: string | null;
+      completedAt?: string | null;
+      reportId?: string | null;
+      lastErrorCode?: string | null;
+      lastErrorMessage?: string | null;
+      metadata?: Record<string, unknown>;
+    },
+  ): Promise<ScheduledReportJobEntity | null>;
+  listScheduledReportJobs(limit: number): Promise<ScheduledReportJobEntity[]>;
+  getScheduledReportJobByKey(jobKey: string): Promise<ScheduledReportJobEntity | null>;
+
+  // Phase 11: Notification Preferences, Explicit WhatsApp Consent, Templates & Delivery Tracking
+  getNotificationPreferences(userId: string): Promise<NotificationPreferencesEntity | null>;
+  upsertNotificationPreferences(
+    userId: string,
+    patch: Partial<{
+      inAppEnabled: boolean;
+      whatsappEnabled: boolean;
+      dailyMarketReports: boolean;
+      preMarketReports: boolean;
+      postMarketReports: boolean;
+      weeklyReports: boolean;
+      watchlistAlerts: boolean;
+      portfolioAlerts: boolean;
+      riskNotifications: boolean;
+      systemNotifications: boolean;
+      quietHoursIst: string | null;
+    }>,
+  ): Promise<NotificationPreferencesEntity>;
+
+  getWhatsAppConsentByUserId(userId: string): Promise<WhatsAppConsentEntity | null>;
+  findWhatsAppConsentsByPhoneHash(phoneHash: string): Promise<WhatsAppConsentEntity[]>;
+  upsertWhatsAppConsent(input: {
+    userId: string;
+    phoneHash: string;
+    phoneEncrypted: string;
+    phoneMasked: string;
+    phoneVerified: boolean;
+    verificationCodeHash: string | null;
+    verificationExpiresAt: string | null;
+    verificationAttempts: number;
+    phoneVerifiedAt: string | null;
+    consentStatus: ConsentStatus;
+    consentGiven: boolean;
+    consentTimestamp: string | null;
+    consentSource: string | null;
+    consentVersion: string;
+    selectedCategories: NotificationCategory[];
+    optOutStatus: boolean;
+    revokedAt: string | null;
+    auditHistory: ConsentAuditEntry[];
+  }): Promise<WhatsAppConsentEntity>;
+  deleteWhatsAppConsent(userId: string): Promise<boolean>;
+
+  listWhatsAppTemplates(): Promise<WhatsAppTemplateRegistryEntity[]>;
+  getWhatsAppTemplate(
+    templateId: string,
+    language?: string,
+  ): Promise<WhatsAppTemplateRegistryEntity | null>;
+  upsertWhatsAppTemplate(input: {
+    templateId: string;
+    templateName: string;
+    language: string;
+    category: string;
+    approvalStatus: TemplateApprovalStatus;
+    templateVersion: string;
+    variableSchema: Record<string, unknown>;
+    bodyPreview: string;
+    providerTemplateRef: string | null;
+  }): Promise<WhatsAppTemplateRegistryEntity>;
+
+  createNotificationDeliveryIdempotent(input: {
+    userId: string;
+    channel: NotificationChannel;
+    category: NotificationCategory;
+    title: string;
+    message: string;
+    templateId: string | null;
+    destinationRef: string | null;
+    idempotencyKey: string;
+    payloadMetadata: Record<string, unknown>;
+    deliveryStatus: DeliveryStatus;
+    maxAttempts: number;
+    expiresAt: string | null;
+  }): Promise<{ created: boolean; delivery: NotificationDeliveryEntity }>;
+  updateNotificationDelivery(
+    deliveryId: string,
+    patch: Partial<{
+      deliveryStatus: DeliveryStatus;
+      providerMessageId: string | null;
+      attemptCount: number;
+      nextRetryAt: string | null;
+      readAt: string | null;
+      sentAt: string | null;
+      deliveredAt: string | null;
+      failedAt: string | null;
+      lastErrorCategory: string | null;
+      lastErrorMessage: string | null;
+    }>,
+  ): Promise<NotificationDeliveryEntity | null>;
+  getNotificationDeliveryById(deliveryId: string): Promise<NotificationDeliveryEntity | null>;
+  getNotificationDeliveryByProviderMessageId(
+    providerMessageId: string,
+  ): Promise<NotificationDeliveryEntity | null>;
+  listUserNotificationDeliveries(
+    userId: string,
+    options?: {
+      channel?: NotificationChannel;
+      category?: NotificationCategory;
+      unreadOnly?: boolean;
+      limit?: number;
+      offset?: number;
+    },
+  ): Promise<NotificationDeliveryEntity[]>;
+  markNotificationRead(
+    notificationId: string,
+    userId: string,
+    readAt: string,
+  ): Promise<NotificationDeliveryEntity | null>;
+  listPendingRetryDeliveries(referenceIso: string, limit: number): Promise<NotificationDeliveryEntity[]>;
+
+  recordWebhookEventIfNew(input: {
+    providerId: string;
+    eventId: string;
+    providerMessageId: string | null;
+    eventType: string;
+    signatureValid: boolean;
+    eventTimestamp: string;
+    processingStatus: 'PROCESSED' | 'DUPLICATE_IGNORED' | 'UNMATCHED' | 'REJECTED';
+    payloadSanitized: Record<string, unknown>;
+  }): Promise<{ created: boolean; event: NotificationWebhookEventEntity }>;
 }

@@ -17,8 +17,10 @@ import { sanitizeAndValidateUserFocusPrompt } from './ai.guardrails';
 import { AiMarketIntelligenceService } from './ai.market-summary.service';
 import { AiOrchestrator } from './ai.orchestrator';
 import {
+  buildPhase11ReportSynthesisPrompt,
   buildPortfolioExplanationPrompt,
   buildRiskExplanationPrompt,
+  PHASE11_REPORT_SYNTHESIS_SCHEMA,
   PORTFOLIO_EXPLANATION_SCHEMA,
   RISK_EXPLANATION_SCHEMA,
 } from './ai.prompts';
@@ -612,6 +614,193 @@ export class AiIntelligenceService {
         generatedAt: null,
         message:
           'AI portfolio explanation could not be generated at this time. Deterministic portfolio metrics remain valid.',
+      };
+    }
+  }
+
+  /**
+   * Phase 11: Synthesizes readable, strictly evidence-grounded narrative sections for a
+   * pre-computed deterministic Daily Market Report. Never fabricates data or throws on failure;
+   * returns explicit fallback status so deterministic report delivery remains uninterrupted.
+   */
+  async synthesizeDailyReportNarrative(input: {
+    reportType: string;
+    reportDateIst: string;
+    scheduleKey: string;
+    deterministicFacts: Record<string, unknown>;
+    evidenceReferences: EvidenceReferenceItem[];
+    allowedInstrumentIds: string[];
+    verifiedNumberPool: number[];
+    newsProviderConnected: boolean;
+    fundamentalProviderConnected: boolean;
+    userId: string | null;
+    tier: SubscriptionTier;
+    bypassCache?: boolean;
+  }): Promise<{
+    status: 'GENERATED' | 'UNCONFIGURED' | 'VALIDATION_FAILED' | 'FAILED';
+    headline: string | null;
+    executiveSummary: string | null;
+    marketOverviewNarrative: string | null;
+    technicalNarrative: string | null;
+    riskNarrative: string | null;
+    keyTakeaways: string[];
+    evidenceIdsUsed: string[];
+    providerId: string;
+    modelId: string;
+    fallbackReason: string | null;
+  }> {
+    if (!this.provider.isConfigured) {
+      return {
+        status: 'UNCONFIGURED',
+        headline: null,
+        executiveSummary: null,
+        marketOverviewNarrative: null,
+        technicalNarrative: null,
+        riskNarrative: null,
+        keyTakeaways: [],
+        evidenceIdsUsed: [],
+        providerId: this.provider.providerId,
+        modelId: this.provider.modelId,
+        fallbackReason: 'AI provider is not configured; using deterministic summary.',
+      };
+    }
+
+    const fingerprint = crypto
+      .createHash('sha256')
+      .update(
+        JSON.stringify({
+          scheduleKey: input.scheduleKey,
+          reportType: input.reportType,
+          facts: input.deterministicFacts,
+        }),
+      )
+      .digest('hex')
+      .slice(0, 32);
+
+    const bundle: EvidenceBundle = {
+      bundleId: `REP-EV-${fingerprint.slice(0, 12)}`,
+      createdAt: new Date().toISOString(),
+      dataFingerprint: fingerprint,
+      items: input.evidenceReferences,
+      allowedInstrumentIds: input.allowedInstrumentIds,
+      allowedSymbols: input.allowedInstrumentIds.map((id) =>
+        id.includes(':') ? id.split(':')[1] : id,
+      ),
+      verifiedNumberPool: input.verifiedNumberPool,
+      fundamentalProviderConnected: input.fundamentalProviderConnected,
+      newsProviderConnected: input.newsProviderConnected,
+      unavailableSections: [],
+    };
+
+    const prompt = buildPhase11ReportSynthesisPrompt({
+      reportType: input.reportType,
+      reportDateIst: input.reportDateIst,
+      deterministicFactsJson: input.deterministicFacts,
+      bundle,
+    });
+
+    try {
+      const orchestrated = await this.orchestrator.executeStructured<{
+        headline: string;
+        executiveSummary: string;
+        marketOverviewNarrative: string;
+        technicalNarrative: string;
+        riskNarrative: string;
+        keyTakeaways: string[];
+        evidenceIds: string[];
+      }>({
+        cacheKey: `phase11-report:${input.scheduleKey}:${fingerprint}`,
+        bypassCache: input.bypassCache,
+        request: {
+          task: 'DAILY_MARKET_SUMMARY',
+          systemInstruction: prompt.systemInstruction,
+          userPrompt: prompt.userPrompt,
+          responseSchema: PHASE11_REPORT_SYNTHESIS_SCHEMA,
+        },
+        bundle,
+        schemaValidator: (parsed) => {
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('Phase 11 AI narrative must be a JSON object.');
+          }
+          const obj = parsed as Record<string, unknown>;
+          const reqStr = (k: string): string => {
+            const v = obj[k];
+            if (typeof v !== 'string' || !v.trim()) {
+              throw new Error(`Missing required non-empty string field "${k}".`);
+            }
+            return v.trim();
+          };
+          const toArr = (v: unknown): string[] =>
+            Array.isArray(v)
+              ? v.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+              : [];
+          return {
+            headline: reqStr('headline'),
+            executiveSummary: reqStr('executiveSummary'),
+            marketOverviewNarrative: reqStr('marketOverviewNarrative'),
+            technicalNarrative: reqStr('technicalNarrative'),
+            riskNarrative: reqStr('riskNarrative'),
+            keyTakeaways: toArr(obj.keyTakeaways),
+            evidenceIds: toArr(obj.evidenceIds),
+          };
+        },
+        userId: input.userId,
+        subscriptionTier: input.tier,
+        researchType: 'MARKET_SUMMARY',
+        requireAtLeastOneEvidenceId: input.evidenceReferences.length > 0,
+      });
+
+      return {
+        status: 'GENERATED',
+        headline: orchestrated.data.headline,
+        executiveSummary: orchestrated.data.executiveSummary,
+        marketOverviewNarrative: orchestrated.data.marketOverviewNarrative,
+        technicalNarrative: orchestrated.data.technicalNarrative,
+        riskNarrative: orchestrated.data.riskNarrative,
+        keyTakeaways: orchestrated.data.keyTakeaways,
+        evidenceIdsUsed: orchestrated.data.evidenceIds,
+        providerId: orchestrated.providerId,
+        modelId: orchestrated.modelId,
+        fallbackReason: null,
+      };
+    } catch (error) {
+      if (
+        error instanceof AiServiceError &&
+        (error.code === 'AI_EVIDENCE_VIOLATION' ||
+          error.code === 'AI_SAFETY_VIOLATION' ||
+          error.code === 'AI_SCHEMA_VIOLATION' ||
+          error.code === 'AI_OUTPUT_INVALID_JSON')
+      ) {
+        return {
+          status: 'VALIDATION_FAILED',
+          headline: null,
+          executiveSummary: null,
+          marketOverviewNarrative: null,
+          technicalNarrative: null,
+          riskNarrative: null,
+          keyTakeaways: [],
+          evidenceIdsUsed: [],
+          providerId: this.provider.providerId,
+          modelId: this.provider.modelId,
+          fallbackReason:
+            'AI narrative failed strict evidence/compliance validation; reverted cleanly to deterministic summary.',
+        };
+      }
+      return {
+        status: 'FAILED',
+        headline: null,
+        executiveSummary: null,
+        marketOverviewNarrative: null,
+        technicalNarrative: null,
+        riskNarrative: null,
+        keyTakeaways: [],
+        evidenceIdsUsed: [],
+        providerId: this.provider.providerId,
+        modelId: this.provider.modelId,
+        fallbackReason:
+          error instanceof Error
+            ? `AI synthesis unavailable (${error.message}); using deterministic summary.`
+            : 'AI synthesis failed; using deterministic summary.',
       };
     }
   }

@@ -19,6 +19,17 @@ import type {
   AiUsageStatus,
   AuditLogEntity,
   AuthActionTokenEntity,
+  ConsentAuditEntry,
+  ConsentStatus,
+  DeliveryStatus,
+  MarketReportEntity,
+  MarketReportStatus,
+  MarketReportType,
+  NotificationCategory,
+  NotificationChannel,
+  NotificationDeliveryEntity,
+  NotificationPreferencesEntity,
+  NotificationWebhookEventEntity,
   PortfolioAlertEventEntity,
   PortfolioAlertRuleEntity,
   PortfolioAlertType,
@@ -27,20 +38,26 @@ import type {
   PortfolioTransactionEntity,
   PortfolioTransactionType,
   RefreshSessionEntity,
+  ReportGenerationMode,
   RiskReportHistoryEntity,
   RiskReportType,
   SavedScreenerEntity,
   SavedScreenerFilterRule,
+  ScheduledJobStatus,
+  ScheduledReportJobEntity,
   ScreenerExchangeScope,
   ScreenerLogicalOperator,
   SubscriptionStatus,
   SubscriptionTier,
+  TemplateApprovalStatus,
   TrackedHoldingEntity,
   UserEntity,
   UserRole,
   UserSubscriptionEntity,
   WatchlistEntity,
   WatchlistItemEntity,
+  WhatsAppConsentEntity,
+  WhatsAppTemplateRegistryEntity,
 } from '../../backend/models/entities';
 
 interface RelationalSnapshot {
@@ -62,6 +79,13 @@ interface RelationalSnapshot {
   aiUsageLogs: AiUsageLogEntity[];
   aiMarketSummaries: Map<string, AiMarketSummaryEntity>;
   riskReportHistory: Map<string, RiskReportHistoryEntity>;
+  marketReports: Map<string, MarketReportEntity>;
+  scheduledReportJobs: Map<string, ScheduledReportJobEntity>;
+  notificationPreferences: Map<string, NotificationPreferencesEntity>;
+  whatsappConsents: Map<string, WhatsAppConsentEntity>;
+  whatsappTemplates: Map<string, WhatsAppTemplateRegistryEntity>;
+  notificationDeliveries: Map<string, NotificationDeliveryEntity>;
+  webhookEvents: Map<string, NotificationWebhookEventEntity>;
 }
 
 function cloneSnapshot(src: RelationalSnapshot): RelationalSnapshot {
@@ -133,6 +157,27 @@ function cloneSnapshot(src: RelationalSnapshot): RelationalSnapshot {
         },
       ]),
     ),
+    marketReports: new Map(
+      [...src.marketReports.entries()].map(([k, v]) => [k, structuredClone(v)]),
+    ),
+    scheduledReportJobs: new Map(
+      [...src.scheduledReportJobs.entries()].map(([k, v]) => [k, structuredClone(v)]),
+    ),
+    notificationPreferences: new Map(
+      [...src.notificationPreferences.entries()].map(([k, v]) => [k, structuredClone(v)]),
+    ),
+    whatsappConsents: new Map(
+      [...src.whatsappConsents.entries()].map(([k, v]) => [k, structuredClone(v)]),
+    ),
+    whatsappTemplates: new Map(
+      [...src.whatsappTemplates.entries()].map(([k, v]) => [k, structuredClone(v)]),
+    ),
+    notificationDeliveries: new Map(
+      [...src.notificationDeliveries.entries()].map(([k, v]) => [k, structuredClone(v)]),
+    ),
+    webhookEvents: new Map(
+      [...src.webhookEvents.entries()].map(([k, v]) => [k, structuredClone(v)]),
+    ),
   };
 }
 
@@ -157,6 +202,13 @@ export class InMemoryRelationalStore implements PersistenceRepository {
     aiUsageLogs: [],
     aiMarketSummaries: new Map(),
     riskReportHistory: new Map(),
+    marketReports: new Map(),
+    scheduledReportJobs: new Map(),
+    notificationPreferences: new Map(),
+    whatsappConsents: new Map(),
+    whatsappTemplates: new Map(),
+    notificationDeliveries: new Map(),
+    webhookEvents: new Map(),
   };
 
   getAuditLogs(): AuditLogEntity[] {
@@ -274,6 +326,21 @@ export class InMemoryRelationalStore implements PersistenceRepository {
     u.role = role;
     u.updatedAt = new Date().toISOString();
     return this.hydrateUser(u);
+  }
+
+  async listUsers(
+    limit: number,
+    offset: number,
+  ): Promise<Array<{ id: string; subscriptionTier: SubscriptionTier }>> {
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    const safeOffset = Math.max(0, Math.floor(offset));
+    return [...this.state.users.values()]
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .slice(safeOffset, safeOffset + safeLimit)
+      .map((u) => ({
+        id: u.id,
+        subscriptionTier: this.hydrateUser(u).tier,
+      }));
   }
 
   async createRefreshSession(input: {
@@ -1409,5 +1476,622 @@ export class InMemoryRelationalStore implements PersistenceRepository {
     if (!found || found.userId !== userId) return false;
     this.state.riskReportHistory.delete(id);
     return true;
+  }
+
+  async createOrGetMarketReportByScheduleKey(input: {
+    reportType: MarketReportType;
+    reportDateIst: string;
+    scheduleKey: string;
+    status: MarketReportStatus;
+    generationMode: ReportGenerationMode;
+    sessionStatus: string;
+    dataFreshness: string;
+    providerId: string;
+    feedMode: string;
+    dataTimestamp: string | null;
+    expiresAt: string;
+    summaryHeadline: string;
+    reportPayload: Record<string, unknown>;
+    aiMetadata: Record<string, unknown>;
+    createdByUserId: string | null;
+  }): Promise<{ created: boolean; report: MarketReportEntity }> {
+    for (const existing of this.state.marketReports.values()) {
+      if (existing.scheduleKey === input.scheduleKey) {
+        return { created: false, report: structuredClone(existing) };
+      }
+    }
+    const report: MarketReportEntity = {
+      id: crypto.randomUUID(),
+      reportType: input.reportType,
+      reportDateIst: input.reportDateIst,
+      scheduleKey: input.scheduleKey,
+      status: input.status,
+      generationMode: input.generationMode,
+      sessionStatus: input.sessionStatus,
+      dataFreshness: input.dataFreshness,
+      providerId: input.providerId,
+      feedMode: input.feedMode,
+      dataTimestamp: input.dataTimestamp,
+      expiresAt: input.expiresAt,
+      summaryHeadline: input.summaryHeadline,
+      reportPayload: structuredClone(input.reportPayload),
+      aiMetadata: structuredClone(input.aiMetadata),
+      createdByUserId: input.createdByUserId,
+      createdAt: new Date().toISOString(),
+    };
+    this.state.marketReports.set(report.id, report);
+    return { created: true, report: structuredClone(report) };
+  }
+
+  async upsertMarketReport(input: {
+    reportType: MarketReportType;
+    reportDateIst: string;
+    scheduleKey: string;
+    status: MarketReportStatus;
+    generationMode: ReportGenerationMode;
+    sessionStatus: string;
+    dataFreshness: string;
+    providerId: string;
+    feedMode: string;
+    dataTimestamp: string | null;
+    expiresAt: string;
+    summaryHeadline: string;
+    reportPayload: Record<string, unknown>;
+    aiMetadata: Record<string, unknown>;
+    createdByUserId: string | null;
+  }): Promise<MarketReportEntity> {
+    for (const existing of this.state.marketReports.values()) {
+      if (existing.scheduleKey === input.scheduleKey) {
+        existing.status = input.status;
+        existing.generationMode = input.generationMode;
+        existing.sessionStatus = input.sessionStatus;
+        existing.dataFreshness = input.dataFreshness;
+        existing.providerId = input.providerId;
+        existing.feedMode = input.feedMode;
+        existing.dataTimestamp = input.dataTimestamp;
+        existing.expiresAt = input.expiresAt;
+        existing.summaryHeadline = input.summaryHeadline;
+        existing.reportPayload = structuredClone(input.reportPayload);
+        existing.aiMetadata = structuredClone(input.aiMetadata);
+        return structuredClone(existing);
+      }
+    }
+    const created = await this.createOrGetMarketReportByScheduleKey(input);
+    return created.report;
+  }
+
+  async listMarketReports(options?: {
+    reportType?: MarketReportType;
+    limit?: number;
+    offset?: number;
+  }): Promise<MarketReportEntity[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(options?.limit ?? 20)));
+    const safeOffset = Math.max(0, Math.floor(options?.offset ?? 0));
+    return [...this.state.marketReports.values()]
+      .filter((r) => !options?.reportType || r.reportType === options.reportType)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(safeOffset, safeOffset + safeLimit)
+      .map((r) => structuredClone(r));
+  }
+
+  async getMarketReportById(reportId: string): Promise<MarketReportEntity | null> {
+    const found = this.state.marketReports.get(reportId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async getLatestMarketReport(reportType?: MarketReportType): Promise<MarketReportEntity | null> {
+    const list = await this.listMarketReports({ reportType, limit: 1 });
+    return list[0] ?? null;
+  }
+
+  async createOrAcquireScheduledReportJob(input: {
+    jobKey: string;
+    reportType: MarketReportType;
+    scheduledForIst: string;
+    istDate: string;
+    maxAttempts: number;
+    metadata?: Record<string, unknown>;
+  }): Promise<{ acquired: boolean; job: ScheduledReportJobEntity }> {
+    for (const existing of this.state.scheduledReportJobs.values()) {
+      if (existing.jobKey === input.jobKey) {
+        return { acquired: false, job: structuredClone(existing) };
+      }
+    }
+    const nowIso = new Date().toISOString();
+    const job: ScheduledReportJobEntity = {
+      id: crypto.randomUUID(),
+      jobKey: input.jobKey,
+      reportType: input.reportType,
+      scheduledForIst: input.scheduledForIst,
+      istDate: input.istDate,
+      status: 'RUNNING',
+      attemptCount: 1,
+      maxAttempts: Math.max(1, Math.floor(input.maxAttempts)),
+      nextRetryAt: null,
+      startedAt: nowIso,
+      completedAt: null,
+      reportId: null,
+      lastErrorCode: null,
+      lastErrorMessage: null,
+      metadata: structuredClone(input.metadata ?? {}),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.state.scheduledReportJobs.set(job.id, job);
+    return { acquired: true, job: structuredClone(job) };
+  }
+
+  async updateScheduledReportJob(
+    jobId: string,
+    patch: {
+      status?: ScheduledJobStatus;
+      attemptCount?: number;
+      nextRetryAt?: string | null;
+      startedAt?: string | null;
+      completedAt?: string | null;
+      reportId?: string | null;
+      lastErrorCode?: string | null;
+      lastErrorMessage?: string | null;
+      metadata?: Record<string, unknown>;
+    },
+  ): Promise<ScheduledReportJobEntity | null> {
+    const existing = this.state.scheduledReportJobs.get(jobId);
+    if (!existing) return null;
+    if (patch.status !== undefined) existing.status = patch.status;
+    if (patch.attemptCount !== undefined) existing.attemptCount = patch.attemptCount;
+    if (patch.nextRetryAt !== undefined) existing.nextRetryAt = patch.nextRetryAt;
+    if (patch.startedAt !== undefined) existing.startedAt = patch.startedAt;
+    if (patch.completedAt !== undefined) existing.completedAt = patch.completedAt;
+    if (patch.reportId !== undefined) existing.reportId = patch.reportId;
+    if (patch.lastErrorCode !== undefined) existing.lastErrorCode = patch.lastErrorCode;
+    if (patch.lastErrorMessage !== undefined) existing.lastErrorMessage = patch.lastErrorMessage;
+    if (patch.metadata !== undefined) existing.metadata = structuredClone(patch.metadata);
+    existing.updatedAt = new Date().toISOString();
+    return structuredClone(existing);
+  }
+
+  async listScheduledReportJobs(limit: number): Promise<ScheduledReportJobEntity[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    return [...this.state.scheduledReportJobs.values()]
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, safeLimit)
+      .map((j) => structuredClone(j));
+  }
+
+  async getScheduledReportJobByKey(jobKey: string): Promise<ScheduledReportJobEntity | null> {
+    for (const job of this.state.scheduledReportJobs.values()) {
+      if (job.jobKey === jobKey) return structuredClone(job);
+    }
+    return null;
+  }
+
+  async getNotificationPreferences(userId: string): Promise<NotificationPreferencesEntity | null> {
+    for (const pref of this.state.notificationPreferences.values()) {
+      if (pref.userId === userId) return structuredClone(pref);
+    }
+    return null;
+  }
+
+  async upsertNotificationPreferences(
+    userId: string,
+    patch: Partial<{
+      inAppEnabled: boolean;
+      whatsappEnabled: boolean;
+      dailyMarketReports: boolean;
+      preMarketReports: boolean;
+      postMarketReports: boolean;
+      weeklyReports: boolean;
+      watchlistAlerts: boolean;
+      portfolioAlerts: boolean;
+      riskNotifications: boolean;
+      systemNotifications: boolean;
+      quietHoursIst: string | null;
+    }>,
+  ): Promise<NotificationPreferencesEntity> {
+    if (!this.state.users.has(userId)) {
+      throw new RepositoryError('FOREIGN_KEY_VIOLATION', 'User does not exist.');
+    }
+    const nowIso = new Date().toISOString();
+    for (const existing of this.state.notificationPreferences.values()) {
+      if (existing.userId === userId) {
+        if (patch.inAppEnabled !== undefined) existing.inAppEnabled = patch.inAppEnabled;
+        if (patch.whatsappEnabled !== undefined) existing.whatsappEnabled = patch.whatsappEnabled;
+        if (patch.dailyMarketReports !== undefined) {
+          existing.dailyMarketReports = patch.dailyMarketReports;
+        }
+        if (patch.preMarketReports !== undefined) {
+          existing.preMarketReports = patch.preMarketReports;
+        }
+        if (patch.postMarketReports !== undefined) {
+          existing.postMarketReports = patch.postMarketReports;
+        }
+        if (patch.weeklyReports !== undefined) existing.weeklyReports = patch.weeklyReports;
+        if (patch.watchlistAlerts !== undefined) existing.watchlistAlerts = patch.watchlistAlerts;
+        if (patch.portfolioAlerts !== undefined) existing.portfolioAlerts = patch.portfolioAlerts;
+        if (patch.riskNotifications !== undefined) {
+          existing.riskNotifications = patch.riskNotifications;
+        }
+        if (patch.systemNotifications !== undefined) {
+          existing.systemNotifications = patch.systemNotifications;
+        }
+        if (patch.quietHoursIst !== undefined) existing.quietHoursIst = patch.quietHoursIst;
+        existing.updatedAt = nowIso;
+        return structuredClone(existing);
+      }
+    }
+    const created: NotificationPreferencesEntity = {
+      id: crypto.randomUUID(),
+      userId,
+      inAppEnabled: patch.inAppEnabled ?? true,
+      whatsappEnabled: patch.whatsappEnabled ?? false,
+      dailyMarketReports: patch.dailyMarketReports ?? true,
+      preMarketReports: patch.preMarketReports ?? false,
+      postMarketReports: patch.postMarketReports ?? true,
+      weeklyReports: patch.weeklyReports ?? true,
+      watchlistAlerts: patch.watchlistAlerts ?? true,
+      portfolioAlerts: patch.portfolioAlerts ?? true,
+      riskNotifications: patch.riskNotifications ?? true,
+      systemNotifications: patch.systemNotifications ?? true,
+      quietHoursIst: patch.quietHoursIst ?? null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.state.notificationPreferences.set(created.id, created);
+    return structuredClone(created);
+  }
+
+  async getWhatsAppConsentByUserId(userId: string): Promise<WhatsAppConsentEntity | null> {
+    for (const consent of this.state.whatsappConsents.values()) {
+      if (consent.userId === userId) return structuredClone(consent);
+    }
+    return null;
+  }
+
+  async findWhatsAppConsentsByPhoneHash(phoneHash: string): Promise<WhatsAppConsentEntity[]> {
+    return [...this.state.whatsappConsents.values()]
+      .filter((c) => c.phoneHash === phoneHash)
+      .map((c) => structuredClone(c));
+  }
+
+  async upsertWhatsAppConsent(input: {
+    userId: string;
+    phoneHash: string;
+    phoneEncrypted: string;
+    phoneMasked: string;
+    phoneVerified: boolean;
+    verificationCodeHash: string | null;
+    verificationExpiresAt: string | null;
+    verificationAttempts: number;
+    phoneVerifiedAt: string | null;
+    consentStatus: ConsentStatus;
+    consentGiven: boolean;
+    consentTimestamp: string | null;
+    consentSource: string | null;
+    consentVersion: string;
+    selectedCategories: NotificationCategory[];
+    optOutStatus: boolean;
+    revokedAt: string | null;
+    auditHistory: ConsentAuditEntry[];
+  }): Promise<WhatsAppConsentEntity> {
+    if (!this.state.users.has(input.userId)) {
+      throw new RepositoryError('FOREIGN_KEY_VIOLATION', 'User does not exist.');
+    }
+    const nowIso = new Date().toISOString();
+    for (const existing of this.state.whatsappConsents.values()) {
+      if (existing.userId === input.userId) {
+        existing.phoneHash = input.phoneHash;
+        existing.phoneEncrypted = input.phoneEncrypted;
+        existing.phoneMasked = input.phoneMasked;
+        existing.phoneVerified = input.phoneVerified;
+        existing.verificationCodeHash = input.verificationCodeHash;
+        existing.verificationExpiresAt = input.verificationExpiresAt;
+        existing.verificationAttempts = input.verificationAttempts;
+        existing.phoneVerifiedAt = input.phoneVerifiedAt;
+        existing.consentStatus = input.consentStatus;
+        existing.consentGiven = input.consentGiven;
+        existing.consentTimestamp = input.consentTimestamp;
+        existing.consentSource = input.consentSource;
+        existing.consentVersion = input.consentVersion;
+        existing.selectedCategories = [...input.selectedCategories];
+        existing.optOutStatus = input.optOutStatus;
+        existing.revokedAt = input.revokedAt;
+        existing.auditHistory = structuredClone(input.auditHistory);
+        existing.updatedAt = nowIso;
+        return structuredClone(existing);
+      }
+    }
+    const created: WhatsAppConsentEntity = {
+      id: crypto.randomUUID(),
+      userId: input.userId,
+      phoneHash: input.phoneHash,
+      phoneEncrypted: input.phoneEncrypted,
+      phoneMasked: input.phoneMasked,
+      phoneVerified: input.phoneVerified,
+      verificationCodeHash: input.verificationCodeHash,
+      verificationExpiresAt: input.verificationExpiresAt,
+      verificationAttempts: input.verificationAttempts,
+      phoneVerifiedAt: input.phoneVerifiedAt,
+      consentStatus: input.consentStatus,
+      consentGiven: input.consentGiven,
+      consentTimestamp: input.consentTimestamp,
+      consentSource: input.consentSource,
+      consentVersion: input.consentVersion,
+      selectedCategories: [...input.selectedCategories],
+      optOutStatus: input.optOutStatus,
+      revokedAt: input.revokedAt,
+      auditHistory: structuredClone(input.auditHistory),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.state.whatsappConsents.set(created.id, created);
+    return structuredClone(created);
+  }
+
+  async deleteWhatsAppConsent(userId: string): Promise<boolean> {
+    for (const [id, existing] of this.state.whatsappConsents.entries()) {
+      if (existing.userId === userId) {
+        this.state.whatsappConsents.delete(id);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async listWhatsAppTemplates(): Promise<WhatsAppTemplateRegistryEntity[]> {
+    return [...this.state.whatsappTemplates.values()]
+      .sort((a, b) => a.templateName.localeCompare(b.templateName))
+      .map((t) => structuredClone(t));
+  }
+
+  async getWhatsAppTemplate(
+    templateId: string,
+    language = 'en',
+  ): Promise<WhatsAppTemplateRegistryEntity | null> {
+    const matches = [...this.state.whatsappTemplates.values()]
+      .filter((t) => t.templateId === templateId && t.language === language)
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    return matches[0] ? structuredClone(matches[0]) : null;
+  }
+
+  async upsertWhatsAppTemplate(input: {
+    templateId: string;
+    templateName: string;
+    language: string;
+    category: string;
+    approvalStatus: TemplateApprovalStatus;
+    templateVersion: string;
+    variableSchema: Record<string, unknown>;
+    bodyPreview: string;
+    providerTemplateRef: string | null;
+  }): Promise<WhatsAppTemplateRegistryEntity> {
+    const nowIso = new Date().toISOString();
+    for (const existing of this.state.whatsappTemplates.values()) {
+      if (
+        existing.templateId === input.templateId &&
+        existing.language === input.language &&
+        existing.templateVersion === input.templateVersion
+      ) {
+        existing.templateName = input.templateName;
+        existing.category = input.category;
+        existing.approvalStatus = input.approvalStatus;
+        existing.variableSchema = structuredClone(input.variableSchema);
+        existing.bodyPreview = input.bodyPreview;
+        existing.providerTemplateRef = input.providerTemplateRef;
+        existing.updatedAt = nowIso;
+        return structuredClone(existing);
+      }
+    }
+    const created: WhatsAppTemplateRegistryEntity = {
+      id: crypto.randomUUID(),
+      templateId: input.templateId,
+      templateName: input.templateName,
+      language: input.language,
+      category: input.category,
+      approvalStatus: input.approvalStatus,
+      templateVersion: input.templateVersion,
+      variableSchema: structuredClone(input.variableSchema),
+      bodyPreview: input.bodyPreview,
+      providerTemplateRef: input.providerTemplateRef,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.state.whatsappTemplates.set(created.id, created);
+    return structuredClone(created);
+  }
+
+  async createNotificationDeliveryIdempotent(input: {
+    userId: string;
+    channel: NotificationChannel;
+    category: NotificationCategory;
+    title: string;
+    message: string;
+    templateId: string | null;
+    destinationRef: string | null;
+    idempotencyKey: string;
+    payloadMetadata: Record<string, unknown>;
+    deliveryStatus: DeliveryStatus;
+    maxAttempts: number;
+    expiresAt: string | null;
+  }): Promise<{ created: boolean; delivery: NotificationDeliveryEntity }> {
+    if (!this.state.users.has(input.userId)) {
+      throw new RepositoryError('FOREIGN_KEY_VIOLATION', 'User does not exist.');
+    }
+    for (const existing of this.state.notificationDeliveries.values()) {
+      if (
+        existing.userId === input.userId &&
+        existing.channel === input.channel &&
+        existing.idempotencyKey === input.idempotencyKey
+      ) {
+        return { created: false, delivery: structuredClone(existing) };
+      }
+    }
+    const nowIso = new Date().toISOString();
+    const delivery: NotificationDeliveryEntity = {
+      id: crypto.randomUUID(),
+      userId: input.userId,
+      channel: input.channel,
+      category: input.category,
+      title: input.title,
+      message: input.message,
+      templateId: input.templateId,
+      destinationRef: input.destinationRef,
+      idempotencyKey: input.idempotencyKey,
+      payloadMetadata: structuredClone(input.payloadMetadata),
+      deliveryStatus: input.deliveryStatus,
+      providerMessageId: null,
+      attemptCount: 0,
+      maxAttempts: Math.max(1, Math.floor(input.maxAttempts)),
+      nextRetryAt: null,
+      expiresAt: input.expiresAt,
+      readAt: null,
+      sentAt: null,
+      deliveredAt: null,
+      failedAt: null,
+      lastErrorCategory: null,
+      lastErrorMessage: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.state.notificationDeliveries.set(delivery.id, delivery);
+    return { created: true, delivery: structuredClone(delivery) };
+  }
+
+  async updateNotificationDelivery(
+    deliveryId: string,
+    patch: Partial<{
+      deliveryStatus: DeliveryStatus;
+      providerMessageId: string | null;
+      attemptCount: number;
+      nextRetryAt: string | null;
+      readAt: string | null;
+      sentAt: string | null;
+      deliveredAt: string | null;
+      failedAt: string | null;
+      lastErrorCategory: string | null;
+      lastErrorMessage: string | null;
+    }>,
+  ): Promise<NotificationDeliveryEntity | null> {
+    const existing = this.state.notificationDeliveries.get(deliveryId);
+    if (!existing) return null;
+    if (patch.deliveryStatus !== undefined) existing.deliveryStatus = patch.deliveryStatus;
+    if (patch.providerMessageId !== undefined) {
+      existing.providerMessageId = patch.providerMessageId;
+    }
+    if (patch.attemptCount !== undefined) existing.attemptCount = patch.attemptCount;
+    if (patch.nextRetryAt !== undefined) existing.nextRetryAt = patch.nextRetryAt;
+    if (patch.readAt !== undefined) existing.readAt = patch.readAt;
+    if (patch.sentAt !== undefined) existing.sentAt = patch.sentAt;
+    if (patch.deliveredAt !== undefined) existing.deliveredAt = patch.deliveredAt;
+    if (patch.failedAt !== undefined) existing.failedAt = patch.failedAt;
+    if (patch.lastErrorCategory !== undefined) {
+      existing.lastErrorCategory = patch.lastErrorCategory;
+    }
+    if (patch.lastErrorMessage !== undefined) {
+      existing.lastErrorMessage = patch.lastErrorMessage;
+    }
+    existing.updatedAt = new Date().toISOString();
+    return structuredClone(existing);
+  }
+
+  async getNotificationDeliveryById(
+    deliveryId: string,
+  ): Promise<NotificationDeliveryEntity | null> {
+    const found = this.state.notificationDeliveries.get(deliveryId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async getNotificationDeliveryByProviderMessageId(
+    providerMessageId: string,
+  ): Promise<NotificationDeliveryEntity | null> {
+    for (const row of this.state.notificationDeliveries.values()) {
+      if (row.providerMessageId === providerMessageId) return structuredClone(row);
+    }
+    return null;
+  }
+
+  async listUserNotificationDeliveries(
+    userId: string,
+    options?: {
+      channel?: NotificationChannel;
+      category?: NotificationCategory;
+      unreadOnly?: boolean;
+      limit?: number;
+      offset?: number;
+    },
+  ): Promise<NotificationDeliveryEntity[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(options?.limit ?? 30)));
+    const safeOffset = Math.max(0, Math.floor(options?.offset ?? 0));
+    return [...this.state.notificationDeliveries.values()]
+      .filter((d) => {
+        if (d.userId !== userId) return false;
+        if (options?.channel && d.channel !== options.channel) return false;
+        if (options?.category && d.category !== options.category) return false;
+        if (options?.unreadOnly && d.readAt !== null) return false;
+        return true;
+      })
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(safeOffset, safeOffset + safeLimit)
+      .map((d) => structuredClone(d));
+  }
+
+  async markNotificationRead(
+    notificationId: string,
+    userId: string,
+    readAt: string,
+  ): Promise<NotificationDeliveryEntity | null> {
+    const existing = this.state.notificationDeliveries.get(notificationId);
+    if (!existing || existing.userId !== userId) return null;
+    existing.readAt = readAt;
+    existing.deliveryStatus = 'READ';
+    existing.updatedAt = readAt;
+    return structuredClone(existing);
+  }
+
+  async listPendingRetryDeliveries(
+    referenceIso: string,
+    limit: number,
+  ): Promise<NotificationDeliveryEntity[]> {
+    const refMs = Date.parse(referenceIso);
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    return [...this.state.notificationDeliveries.values()]
+      .filter((d) => {
+        if (d.deliveryStatus !== 'QUEUED' && d.deliveryStatus !== 'FAILED') return false;
+        if (!d.nextRetryAt) return true;
+        return Date.parse(d.nextRetryAt) <= refMs;
+      })
+      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+      .slice(0, safeLimit)
+      .map((d) => structuredClone(d));
+  }
+
+  async recordWebhookEventIfNew(input: {
+    providerId: string;
+    eventId: string;
+    providerMessageId: string | null;
+    eventType: string;
+    signatureValid: boolean;
+    eventTimestamp: string;
+    processingStatus: 'PROCESSED' | 'DUPLICATE_IGNORED' | 'UNMATCHED' | 'REJECTED';
+    payloadSanitized: Record<string, unknown>;
+  }): Promise<{ created: boolean; event: NotificationWebhookEventEntity }> {
+    for (const existing of this.state.webhookEvents.values()) {
+      if (existing.providerId === input.providerId && existing.eventId === input.eventId) {
+        return { created: false, event: structuredClone(existing) };
+      }
+    }
+    const created: NotificationWebhookEventEntity = {
+      id: crypto.randomUUID(),
+      providerId: input.providerId,
+      eventId: input.eventId,
+      providerMessageId: input.providerMessageId,
+      eventType: input.eventType,
+      signatureValid: input.signatureValid,
+      eventTimestamp: input.eventTimestamp,
+      processingStatus: input.processingStatus,
+      payloadSanitized: structuredClone(input.payloadSanitized),
+      receivedAt: new Date().toISOString(),
+    };
+    this.state.webhookEvents.set(created.id, created);
+    return { created: true, event: structuredClone(created) };
   }
 }

@@ -142,6 +142,39 @@ export interface AppEnvConfig {
     paidMaxAlerts: number;
     cacheTtlSeconds: number;
   };
+  reports: {
+    cacheTtlSeconds: number;
+    freeHistoryLimit: number;
+    paidHistoryLimit: number;
+    staleThresholdSeconds: number;
+    schedulerEnabled: boolean;
+    schedulerPollIntervalMs: number;
+    preMarketTimeIst: string;
+    postMarketTimeIst: string;
+    weeklyDayIst: number;
+    weeklyTimeIst: string;
+    maxJobRetries: number;
+  };
+  whatsapp: {
+    provider: 'meta-cloud' | 'unconfigured';
+    configured: boolean;
+    accessToken: string | null;
+    phoneNumberId: string | null;
+    businessAccountId: string | null;
+    apiVersion: string;
+    appSecret: string | null;
+    webhookVerifyToken: string | null;
+    timeoutMs: number;
+    maxRetries: number;
+    rateLimitPerMinute: number;
+    messageExpirySeconds: number;
+    phoneHashPepper: string;
+    phoneEncryptionKey: string;
+  };
+  notifications: {
+    retentionDays: number;
+    webhookReplayWindowSeconds: number;
+  };
 }
 
 const VALID_MODES = new Set<DataFeedMode>(['LIVE', 'DELAYED', 'HISTORICAL', 'MOCK']);
@@ -281,6 +314,33 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
       normalizeOptionalSecret(source.RAZORPAY_KEY_SECRET) &&
       normalizeOptionalSecret(source.RAZORPAY_WEBHOOK_SECRET),
   );
+
+  const whatsappProviderRaw = source.WHATSAPP_PROVIDER?.trim().toLowerCase() || 'unconfigured';
+  const whatsappProvider: 'meta-cloud' | 'unconfigured' =
+    whatsappProviderRaw === 'meta-cloud' ? 'meta-cloud' : 'unconfigured';
+  const whatsappAccessToken = normalizeOptionalSecret(source.WHATSAPP_ACCESS_TOKEN);
+  const whatsappPhoneNumberId = normalizeOptionalSecret(source.WHATSAPP_PHONE_NUMBER_ID);
+  const whatsappBusinessAccountId = normalizeOptionalSecret(source.WHATSAPP_BUSINESS_ACCOUNT_ID);
+  const whatsappAppSecret = normalizeOptionalSecret(source.WHATSAPP_APP_SECRET);
+  const whatsappWebhookVerifyToken = normalizeOptionalSecret(source.WHATSAPP_WEBHOOK_VERIFY_TOKEN);
+  const whatsappConfigured = Boolean(
+    whatsappProvider === 'meta-cloud' && whatsappAccessToken && whatsappPhoneNumberId,
+  );
+  const phoneHashPepper =
+    normalizeOptionalSecret(source.WHATSAPP_PHONE_HASH_PEPPER) ??
+    crypto.createHash('sha256').update(`phone-pepper:${effectiveRefreshSecret}`).digest('hex');
+  const phoneEncryptionKey =
+    normalizeOptionalSecret(source.WHATSAPP_PHONE_ENCRYPTION_KEY) ??
+    crypto.createHash('sha256').update(`phone-enc:${effectiveRefreshSecret}`).digest('hex');
+
+  const parseIstHhMm = (raw: string | undefined, fallback: string): string => {
+    const clean = raw?.trim();
+    if (!clean) return fallback;
+    if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(clean)) {
+      throw new Error(`Invalid IST HH:MM schedule time "${clean}".`);
+    }
+    return clean;
+  };
 
   return {
     nodeEnv,
@@ -437,6 +497,44 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
       paidMaxAlerts: parsePositiveInt(source.PORTFOLIO_PAID_MAX_ALERTS, 50, 1, 500),
       cacheTtlSeconds: parsePositiveInt(source.PORTFOLIO_CACHE_TTL_SECONDS, 60, 5, 3600),
     },
+    reports: {
+      cacheTtlSeconds: parsePositiveInt(source.REPORT_CACHE_TTL_SECONDS, 300, 15, 86_400),
+      freeHistoryLimit: parsePositiveInt(source.REPORT_FREE_HISTORY_LIMIT, 5, 1, 100),
+      paidHistoryLimit: parsePositiveInt(source.REPORT_PAID_HISTORY_LIMIT, 90, 5, 1000),
+      staleThresholdSeconds: parsePositiveInt(source.REPORT_STALE_THRESHOLD_SECONDS, 86_400, 300, 604_800),
+      schedulerEnabled: source.REPORT_SCHEDULER_ENABLED === 'true',
+      schedulerPollIntervalMs: parsePositiveInt(source.REPORT_SCHEDULER_POLL_MS, 60_000, 5_000, 3_600_000),
+      preMarketTimeIst: parseIstHhMm(source.REPORT_PRE_MARKET_IST, '08:50'),
+      postMarketTimeIst: parseIstHhMm(source.REPORT_POST_MARKET_IST, '15:45'),
+      weeklyDayIst: parsePositiveInt(source.REPORT_WEEKLY_DAY_IST, 5, 0, 6),
+      weeklyTimeIst: parseIstHhMm(source.REPORT_WEEKLY_TIME_IST, '16:15'),
+      maxJobRetries: parsePositiveInt(source.REPORT_SCHEDULER_MAX_RETRIES, 3, 1, 10),
+    },
+    whatsapp: {
+      provider: whatsappProvider,
+      configured: whatsappConfigured,
+      accessToken: whatsappAccessToken,
+      phoneNumberId: whatsappPhoneNumberId,
+      businessAccountId: whatsappBusinessAccountId,
+      apiVersion: source.WHATSAPP_API_VERSION?.trim() || 'v21.0',
+      appSecret: whatsappAppSecret,
+      webhookVerifyToken: whatsappWebhookVerifyToken,
+      timeoutMs: parsePositiveInt(source.WHATSAPP_TIMEOUT_MS, 10_000, 1_000, 60_000),
+      maxRetries: parsePositiveInt(source.WHATSAPP_MAX_RETRIES, 3, 0, 6),
+      rateLimitPerMinute: parsePositiveInt(source.WHATSAPP_RATE_LIMIT_PER_MIN, 20, 1, 1000),
+      messageExpirySeconds: parsePositiveInt(source.WHATSAPP_MESSAGE_EXPIRY_SECONDS, 86_400, 60, 604_800),
+      phoneHashPepper,
+      phoneEncryptionKey,
+    },
+    notifications: {
+      retentionDays: parsePositiveInt(source.NOTIFICATION_RETENTION_DAYS, 90, 7, 3650),
+      webhookReplayWindowSeconds: parsePositiveInt(
+        source.WHATSAPP_WEBHOOK_REPLAY_WINDOW_SECONDS,
+        300,
+        30,
+        3600,
+      ),
+    },
   };
 }
 
@@ -491,6 +589,17 @@ export function getSafeConfigSummary(config: AppEnvConfig) {
       paidMaxTransactions: config.portfolio.paidMaxTransactions,
       freeMaxAlerts: config.portfolio.freeMaxAlerts,
       paidMaxAlerts: config.portfolio.paidMaxAlerts,
+    },
+    reportsAndNotifications: {
+      schedulerEnabled: config.reports.schedulerEnabled,
+      preMarketTimeIst: config.reports.preMarketTimeIst,
+      postMarketTimeIst: config.reports.postMarketTimeIst,
+      weeklyDayIst: config.reports.weeklyDayIst,
+      weeklyTimeIst: config.reports.weeklyTimeIst,
+      whatsappProvider: config.whatsapp.provider,
+      whatsappConfigured: config.whatsapp.configured,
+      whatsappWebhookSecretConfigured: Boolean(config.whatsapp.appSecret),
+      notificationRetentionDays: config.notifications.retentionDays,
     },
   };
 }

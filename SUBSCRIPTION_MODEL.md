@@ -134,4 +134,17 @@ Portfolio Intelligence endpoints (`/api/v1/portfolios/*`, `#/portfolio`) enforce
 | **Optional AI Portfolio Explanation** | Shares user AI daily quota | Shares user AI daily quota | `AI_FREE_DAILY_REQUESTS`, `AI_PAID_DAILY_REQUESTS` |
 | **Non-Custodial Disclosures & Valuation Warnings** | Always Free | Always Free | Non-paywalled invariant |
 
+---
 
+## 10. Daily Market Reports & WhatsApp Notification Boundaries (Phase 11)
+
+A **Paid subscription** unlocks higher historical report retention, deep report sections, and eligibility to opt into WhatsApp delivery, **never** automatic WhatsApp messaging consent.
+
+| Report / Notification Capability | Free Tier | Paid Tier | Server Enforcement & Consent Rule |
+| --- | --- | --- | --- |
+| **Latest Daily Market Report** | Summary & mandatory disclosures | Full Sections A–F & AI narrative summary | Free users receive concise overview without paywalling disclosures (`basicReportProjection`) |
+| **Report Archive History** | Default `5` reports | Default `90` reports | `REPORT_FREE_HISTORY_LIMIT`, `REPORT_PAID_HISTORY_LIMIT` |
+| **JSON / CSV Report Export** | Allowed (projected view) | Allowed (full verified dataset) | Formula-safe CSV headers + provenance metadata |
+| **In-App Informational Notifications** | Included | Included | User-controlled preferences (`inAppEnabled`) |
+| **WhatsApp Intelligence Alerts & Digests** | Locked (`403 SUBSCRIPTION_TIER_REQUIRED`) | Eligible **only after explicit OTP + opt-in consent** | Paid status NEVER sets `whatsappEnabled = true`; requires verified phone + explicit consent + `APPROVED` template |
+| **Risk Disclosures & Opt-Out (`STOP`)** | Always Free | Always Free | Unconditional opt-out & phone deletion supported via API & inbound WhatsApp `STOP` |

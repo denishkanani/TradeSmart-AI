@@ -74,7 +74,15 @@ Every research insight produced by the planned Stock Suggestion Engine (`StockSu
 
 ---
 
-## 8. Essential Platform Policies (Published in UI)
+## 8. Daily Market Reports & WhatsApp Communication Boundaries (Phase 11)
+
+- **Daily Market Reports (`PRE_MARKET`, `POST_MARKET`, `WEEKLY_SUMMARY`)**: Reports under `#/market-reports` summarize verified index values, market breadth, verified sector averages, deterministic technical indicators, and screener/risk observations purely for educational research. Reports explicitly disclose feed delays, unavailable fields, and calculation limitations, and never guarantee market direction or issue Buy/Sell instructions.
+- **Strictly Informational WhatsApp Channel**: When enabled by an eligible user via OTP phone verification and explicit un-preselected consent, WhatsApp messages deliver informational market digests and user-configured portfolio alert notifications only. TradeSmart AI will **never** use WhatsApp to execute orders, hold or transfer money, request brokerage/banking passwords, ask for payment OTPs, send guaranteed-profit claims, or send automated trading directives.
+- **Instant Revocation & Deletion**: Users can pause WhatsApp preferences, reply `STOP` / `UNSUBSCRIBE` on WhatsApp, or delete their encrypted phone registration and consent record anytime under `#/notifications`.
+
+---
+
+## 9. Essential Platform Policies (Published in UI)
 
 Accessible anytime from the sidebar (`Legal & Disclosures` -> `/#/legal-trust`) and footer:
 1. **Financial & Investment Risk Disclaimer**
@@ -84,5 +92,4 @@ Accessible anytime from the sidebar (`Legal & Disclosures` -> `/#/legal-trust`) 
 5. **Subscription Cancellation Policy**
 6. **Subscription Refund Policy**
 7. **SEBI Regulatory Readiness Notice**
-
 

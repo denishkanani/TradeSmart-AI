@@ -3,7 +3,7 @@
  * All SQL statements are strictly parameterized via Drizzle query builders.
  */
 
-import { and, asc, count, desc, eq, gte, isNull } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, isNull, lte, or } from 'drizzle-orm';
 import type {
   AccountStatus,
   AiMarketSummaryEntity,
@@ -13,6 +13,17 @@ import type {
   AiUsageStatus,
   AuditLogEntity,
   AuthActionTokenEntity,
+  ConsentAuditEntry,
+  ConsentStatus,
+  DeliveryStatus,
+  MarketReportEntity,
+  MarketReportStatus,
+  MarketReportType,
+  NotificationCategory,
+  NotificationChannel,
+  NotificationDeliveryEntity,
+  NotificationPreferencesEntity,
+  NotificationWebhookEventEntity,
   PortfolioAlertEventEntity,
   PortfolioAlertRuleEntity,
   PortfolioAlertType,
@@ -21,20 +32,26 @@ import type {
   PortfolioTransactionEntity,
   PortfolioTransactionType,
   RefreshSessionEntity,
+  ReportGenerationMode,
   RiskReportHistoryEntity,
   RiskReportType,
   SavedScreenerEntity,
   SavedScreenerFilterRule,
+  ScheduledJobStatus,
+  ScheduledReportJobEntity,
   ScreenerExchangeScope,
   ScreenerLogicalOperator,
   SubscriptionStatus,
   SubscriptionTier,
+  TemplateApprovalStatus,
   TrackedHoldingEntity,
   UserEntity,
   UserRole,
   UserSubscriptionEntity,
   WatchlistEntity,
   WatchlistItemEntity,
+  WhatsAppConsentEntity,
+  WhatsAppTemplateRegistryEntity,
 } from '../models/entities';
 import type { DrizzlePgDb } from './client';
 import {
@@ -48,6 +65,10 @@ import {
   aiUsageLogs,
   auditLogs,
   authActionTokens,
+  marketReports,
+  notificationDeliveries,
+  notificationPreferences,
+  notificationWebhookEvents,
   portfolioAlertEvents,
   portfolioAlertRules,
   portfolioPerformanceSnapshots,
@@ -56,11 +77,14 @@ import {
   refreshSessions,
   riskReportHistory,
   savedScreeners,
+  scheduledReportJobs,
   trackedHoldings,
   userSubscriptions,
   userWatchlists,
   users,
   watchlistItems,
+  whatsappConsents,
+  whatsappTemplateRegistry,
 } from './schema';
 
 function mapPgError(error: unknown, fallbackMessage: string): never {
@@ -411,6 +435,29 @@ export class PostgresRepository implements PersistenceRepository {
       .where(eq(userSubscriptions.userId, updated.id))
       .limit(1);
     return this.mapUser(updated, sub);
+  }
+
+  async listUsers(
+    limit: number,
+    offset: number,
+  ): Promise<Array<{ id: string; subscriptionTier: SubscriptionTier }>> {
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    const safeOffset = Math.max(0, Math.floor(offset));
+    const rows = await this.db
+      .select({
+        userId: users.id,
+        subscription: userSubscriptions,
+      })
+      .from(users)
+      .leftJoin(userSubscriptions, eq(userSubscriptions.userId, users.id))
+      .orderBy(asc(users.createdAt))
+      .limit(safeLimit)
+      .offset(safeOffset);
+
+    return rows.map((row) => ({
+      id: row.userId,
+      subscriptionTier: resolveTierFromSubscription(row.subscription ?? undefined),
+    }));
   }
 
   async createRefreshSession(input: {
@@ -1971,5 +2018,1007 @@ export class PostgresRepository implements PersistenceRepository {
       .where(and(eq(riskReportHistory.id, id), eq(riskReportHistory.userId, userId)))
       .returning({ id: riskReportHistory.id });
     return deleted.length > 0;
+  }
+
+  private mapMarketReport(row: typeof marketReports.$inferSelect): MarketReportEntity {
+    return {
+      id: row.id,
+      reportType: row.reportType,
+      reportDateIst: row.reportDateIst,
+      scheduleKey: row.scheduleKey,
+      status: row.status,
+      generationMode: row.generationMode,
+      sessionStatus: row.sessionStatus,
+      dataFreshness: row.dataFreshness,
+      providerId: row.providerId,
+      feedMode: row.feedMode,
+      dataTimestamp: toIso(row.dataTimestamp),
+      expiresAt: toRequiredIso(row.expiresAt),
+      summaryHeadline: row.summaryHeadline,
+      reportPayload: row.reportPayload ?? {},
+      aiMetadata: row.aiMetadata ?? {},
+      createdByUserId: row.createdByUserId,
+      createdAt: toRequiredIso(row.createdAt),
+    };
+  }
+
+  private mapScheduledReportJob(
+    row: typeof scheduledReportJobs.$inferSelect,
+  ): ScheduledReportJobEntity {
+    return {
+      id: row.id,
+      jobKey: row.jobKey,
+      reportType: row.reportType,
+      scheduledForIst: row.scheduledForIst,
+      istDate: row.istDate,
+      status: row.status,
+      attemptCount: row.attemptCount,
+      maxAttempts: row.maxAttempts,
+      nextRetryAt: toIso(row.nextRetryAt),
+      startedAt: toIso(row.startedAt),
+      completedAt: toIso(row.completedAt),
+      reportId: row.reportId,
+      lastErrorCode: row.lastErrorCode,
+      lastErrorMessage: row.lastErrorMessage,
+      metadata: row.metadata ?? {},
+      createdAt: toRequiredIso(row.createdAt),
+      updatedAt: toRequiredIso(row.updatedAt),
+    };
+  }
+
+  private mapNotificationPreferences(
+    row: typeof notificationPreferences.$inferSelect,
+  ): NotificationPreferencesEntity {
+    return {
+      id: row.id,
+      userId: row.userId,
+      inAppEnabled: row.inAppEnabled,
+      whatsappEnabled: row.whatsappEnabled,
+      dailyMarketReports: row.dailyMarketReports,
+      preMarketReports: row.preMarketReports,
+      postMarketReports: row.postMarketReports,
+      weeklyReports: row.weeklyReports,
+      watchlistAlerts: row.watchlistAlerts,
+      portfolioAlerts: row.portfolioAlerts,
+      riskNotifications: row.riskNotifications,
+      systemNotifications: row.systemNotifications,
+      quietHoursIst: row.quietHoursIst,
+      createdAt: toRequiredIso(row.createdAt),
+      updatedAt: toRequiredIso(row.updatedAt),
+    };
+  }
+
+  private mapWhatsAppConsent(row: typeof whatsappConsents.$inferSelect): WhatsAppConsentEntity {
+    return {
+      id: row.id,
+      userId: row.userId,
+      phoneHash: row.phoneHash,
+      phoneEncrypted: row.phoneEncrypted,
+      phoneMasked: row.phoneMasked,
+      phoneVerified: row.phoneVerified,
+      verificationCodeHash: row.verificationCodeHash,
+      verificationExpiresAt: toIso(row.verificationExpiresAt),
+      verificationAttempts: row.verificationAttempts,
+      phoneVerifiedAt: toIso(row.phoneVerifiedAt),
+      consentStatus: row.consentStatus,
+      consentGiven: row.consentGiven,
+      consentTimestamp: toIso(row.consentTimestamp),
+      consentSource: row.consentSource,
+      consentVersion: row.consentVersion,
+      selectedCategories: Array.isArray(row.selectedCategories)
+        ? (row.selectedCategories as NotificationCategory[])
+        : [],
+      optOutStatus: row.optOutStatus,
+      revokedAt: toIso(row.revokedAt),
+      auditHistory: Array.isArray(row.auditHistory)
+        ? (row.auditHistory as unknown as ConsentAuditEntry[])
+        : [],
+      createdAt: toRequiredIso(row.createdAt),
+      updatedAt: toRequiredIso(row.updatedAt),
+    };
+  }
+
+  private mapWhatsAppTemplate(
+    row: typeof whatsappTemplateRegistry.$inferSelect,
+  ): WhatsAppTemplateRegistryEntity {
+    return {
+      id: row.id,
+      templateId: row.templateId,
+      templateName: row.templateName,
+      language: row.language,
+      category: row.category,
+      approvalStatus: row.approvalStatus,
+      templateVersion: row.templateVersion,
+      variableSchema: row.variableSchema ?? {},
+      bodyPreview: row.bodyPreview,
+      providerTemplateRef: row.providerTemplateRef,
+      createdAt: toRequiredIso(row.createdAt),
+      updatedAt: toRequiredIso(row.updatedAt),
+    };
+  }
+
+  private mapNotificationDelivery(
+    row: typeof notificationDeliveries.$inferSelect,
+  ): NotificationDeliveryEntity {
+    return {
+      id: row.id,
+      userId: row.userId,
+      channel: row.channel,
+      category: row.category,
+      title: row.title,
+      message: row.message,
+      templateId: row.templateId,
+      destinationRef: row.destinationRef,
+      idempotencyKey: row.idempotencyKey,
+      payloadMetadata: row.payloadMetadata ?? {},
+      deliveryStatus: row.deliveryStatus,
+      providerMessageId: row.providerMessageId,
+      attemptCount: row.attemptCount,
+      maxAttempts: row.maxAttempts,
+      nextRetryAt: toIso(row.nextRetryAt),
+      expiresAt: toIso(row.expiresAt),
+      readAt: toIso(row.readAt),
+      sentAt: toIso(row.sentAt),
+      deliveredAt: toIso(row.deliveredAt),
+      failedAt: toIso(row.failedAt),
+      lastErrorCategory: row.lastErrorCategory,
+      lastErrorMessage: row.lastErrorMessage,
+      createdAt: toRequiredIso(row.createdAt),
+      updatedAt: toRequiredIso(row.updatedAt),
+    };
+  }
+
+  private mapWebhookEvent(
+    row: typeof notificationWebhookEvents.$inferSelect,
+  ): NotificationWebhookEventEntity {
+    return {
+      id: row.id,
+      providerId: row.providerId,
+      eventId: row.eventId,
+      providerMessageId: row.providerMessageId,
+      eventType: row.eventType,
+      signatureValid: row.signatureValid,
+      eventTimestamp: toRequiredIso(row.eventTimestamp),
+      processingStatus: row.processingStatus as NotificationWebhookEventEntity['processingStatus'],
+      payloadSanitized: row.payloadSanitized ?? {},
+      receivedAt: toRequiredIso(row.receivedAt),
+    };
+  }
+
+  async createOrGetMarketReportByScheduleKey(input: {
+    reportType: MarketReportType;
+    reportDateIst: string;
+    scheduleKey: string;
+    status: MarketReportStatus;
+    generationMode: ReportGenerationMode;
+    sessionStatus: string;
+    dataFreshness: string;
+    providerId: string;
+    feedMode: string;
+    dataTimestamp: string | null;
+    expiresAt: string;
+    summaryHeadline: string;
+    reportPayload: Record<string, unknown>;
+    aiMetadata: Record<string, unknown>;
+    createdByUserId: string | null;
+  }): Promise<{ created: boolean; report: MarketReportEntity }> {
+    const [existing] = await this.db
+      .select()
+      .from(marketReports)
+      .where(eq(marketReports.scheduleKey, input.scheduleKey))
+      .limit(1);
+    if (existing) {
+      return { created: false, report: this.mapMarketReport(existing) };
+    }
+    try {
+      const [created] = await this.db
+        .insert(marketReports)
+        .values({
+          reportType: input.reportType,
+          reportDateIst: input.reportDateIst,
+          scheduleKey: input.scheduleKey,
+          status: input.status,
+          generationMode: input.generationMode,
+          sessionStatus: input.sessionStatus,
+          dataFreshness: input.dataFreshness,
+          providerId: input.providerId,
+          feedMode: input.feedMode,
+          dataTimestamp: input.dataTimestamp ? new Date(input.dataTimestamp) : null,
+          expiresAt: new Date(input.expiresAt),
+          summaryHeadline: input.summaryHeadline,
+          reportPayload: input.reportPayload,
+          aiMetadata: input.aiMetadata,
+          createdByUserId: input.createdByUserId,
+        })
+        .returning();
+      return { created: true, report: this.mapMarketReport(created) };
+    } catch (error) {
+      const pgCode =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : null;
+      if (pgCode === '23505') {
+        const [dup] = await this.db
+          .select()
+          .from(marketReports)
+          .where(eq(marketReports.scheduleKey, input.scheduleKey))
+          .limit(1);
+        if (dup) return { created: false, report: this.mapMarketReport(dup) };
+      }
+      mapPgError(error, 'Failed to store market report.');
+    }
+  }
+
+  async upsertMarketReport(input: {
+    reportType: MarketReportType;
+    reportDateIst: string;
+    scheduleKey: string;
+    status: MarketReportStatus;
+    generationMode: ReportGenerationMode;
+    sessionStatus: string;
+    dataFreshness: string;
+    providerId: string;
+    feedMode: string;
+    dataTimestamp: string | null;
+    expiresAt: string;
+    summaryHeadline: string;
+    reportPayload: Record<string, unknown>;
+    aiMetadata: Record<string, unknown>;
+    createdByUserId: string | null;
+  }): Promise<MarketReportEntity> {
+    try {
+      const [row] = await this.db
+        .insert(marketReports)
+        .values({
+          reportType: input.reportType,
+          reportDateIst: input.reportDateIst,
+          scheduleKey: input.scheduleKey,
+          status: input.status,
+          generationMode: input.generationMode,
+          sessionStatus: input.sessionStatus,
+          dataFreshness: input.dataFreshness,
+          providerId: input.providerId,
+          feedMode: input.feedMode,
+          dataTimestamp: input.dataTimestamp ? new Date(input.dataTimestamp) : null,
+          expiresAt: new Date(input.expiresAt),
+          summaryHeadline: input.summaryHeadline,
+          reportPayload: input.reportPayload,
+          aiMetadata: input.aiMetadata,
+          createdByUserId: input.createdByUserId,
+        })
+        .onConflictDoUpdate({
+          target: marketReports.scheduleKey,
+          set: {
+            status: input.status,
+            generationMode: input.generationMode,
+            sessionStatus: input.sessionStatus,
+            dataFreshness: input.dataFreshness,
+            providerId: input.providerId,
+            feedMode: input.feedMode,
+            dataTimestamp: input.dataTimestamp ? new Date(input.dataTimestamp) : null,
+            expiresAt: new Date(input.expiresAt),
+            summaryHeadline: input.summaryHeadline,
+            reportPayload: input.reportPayload,
+            aiMetadata: input.aiMetadata,
+          },
+        })
+        .returning();
+      return this.mapMarketReport(row);
+    } catch (error) {
+      mapPgError(error, 'Failed to upsert market report.');
+    }
+  }
+
+  async listMarketReports(options?: {
+    reportType?: MarketReportType;
+    limit?: number;
+    offset?: number;
+  }): Promise<MarketReportEntity[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(options?.limit ?? 20)));
+    const safeOffset = Math.max(0, Math.floor(options?.offset ?? 0));
+    const rows = await this.db
+      .select()
+      .from(marketReports)
+      .where(options?.reportType ? eq(marketReports.reportType, options.reportType) : undefined)
+      .orderBy(desc(marketReports.createdAt))
+      .limit(safeLimit)
+      .offset(safeOffset);
+    return rows.map((row) => this.mapMarketReport(row));
+  }
+
+  async getMarketReportById(reportId: string): Promise<MarketReportEntity | null> {
+    try {
+      const [row] = await this.db
+        .select()
+        .from(marketReports)
+        .where(eq(marketReports.id, reportId))
+        .limit(1);
+      return row ? this.mapMarketReport(row) : null;
+    } catch (error) {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        String((error as { code?: unknown }).code) === '22P02'
+      ) {
+        return null;
+      }
+      mapPgError(error, 'Failed to fetch market report.');
+    }
+  }
+
+  async getLatestMarketReport(reportType?: MarketReportType): Promise<MarketReportEntity | null> {
+    const [row] = await this.db
+      .select()
+      .from(marketReports)
+      .where(reportType ? eq(marketReports.reportType, reportType) : undefined)
+      .orderBy(desc(marketReports.createdAt))
+      .limit(1);
+    return row ? this.mapMarketReport(row) : null;
+  }
+
+  async createOrAcquireScheduledReportJob(input: {
+    jobKey: string;
+    reportType: MarketReportType;
+    scheduledForIst: string;
+    istDate: string;
+    maxAttempts: number;
+    metadata?: Record<string, unknown>;
+  }): Promise<{ acquired: boolean; job: ScheduledReportJobEntity }> {
+    const [existing] = await this.db
+      .select()
+      .from(scheduledReportJobs)
+      .where(eq(scheduledReportJobs.jobKey, input.jobKey))
+      .limit(1);
+    if (existing) {
+      return { acquired: false, job: this.mapScheduledReportJob(existing) };
+    }
+    try {
+      const [created] = await this.db
+        .insert(scheduledReportJobs)
+        .values({
+          jobKey: input.jobKey,
+          reportType: input.reportType,
+          scheduledForIst: input.scheduledForIst,
+          istDate: input.istDate,
+          status: 'RUNNING',
+          attemptCount: 1,
+          maxAttempts: Math.max(1, Math.floor(input.maxAttempts)),
+          startedAt: new Date(),
+          metadata: input.metadata ?? {},
+        })
+        .returning();
+      return { acquired: true, job: this.mapScheduledReportJob(created) };
+    } catch (error) {
+      const pgCode =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : null;
+      if (pgCode === '23505') {
+        const [dup] = await this.db
+          .select()
+          .from(scheduledReportJobs)
+          .where(eq(scheduledReportJobs.jobKey, input.jobKey))
+          .limit(1);
+        if (dup) return { acquired: false, job: this.mapScheduledReportJob(dup) };
+      }
+      mapPgError(error, 'Failed to acquire scheduled report job.');
+    }
+  }
+
+  async updateScheduledReportJob(
+    jobId: string,
+    patch: {
+      status?: ScheduledJobStatus;
+      attemptCount?: number;
+      nextRetryAt?: string | null;
+      startedAt?: string | null;
+      completedAt?: string | null;
+      reportId?: string | null;
+      lastErrorCode?: string | null;
+      lastErrorMessage?: string | null;
+      metadata?: Record<string, unknown>;
+    },
+  ): Promise<ScheduledReportJobEntity | null> {
+    const [updated] = await this.db
+      .update(scheduledReportJobs)
+      .set({
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.attemptCount !== undefined ? { attemptCount: patch.attemptCount } : {}),
+        ...(patch.nextRetryAt !== undefined
+          ? { nextRetryAt: patch.nextRetryAt ? new Date(patch.nextRetryAt) : null }
+          : {}),
+        ...(patch.startedAt !== undefined
+          ? { startedAt: patch.startedAt ? new Date(patch.startedAt) : null }
+          : {}),
+        ...(patch.completedAt !== undefined
+          ? { completedAt: patch.completedAt ? new Date(patch.completedAt) : null }
+          : {}),
+        ...(patch.reportId !== undefined ? { reportId: patch.reportId } : {}),
+        ...(patch.lastErrorCode !== undefined ? { lastErrorCode: patch.lastErrorCode } : {}),
+        ...(patch.lastErrorMessage !== undefined
+          ? { lastErrorMessage: patch.lastErrorMessage }
+          : {}),
+        ...(patch.metadata !== undefined ? { metadata: patch.metadata } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(scheduledReportJobs.id, jobId))
+      .returning();
+    return updated ? this.mapScheduledReportJob(updated) : null;
+  }
+
+  async listScheduledReportJobs(limit: number): Promise<ScheduledReportJobEntity[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const rows = await this.db
+      .select()
+      .from(scheduledReportJobs)
+      .orderBy(desc(scheduledReportJobs.createdAt))
+      .limit(safeLimit);
+    return rows.map((row) => this.mapScheduledReportJob(row));
+  }
+
+  async getScheduledReportJobByKey(jobKey: string): Promise<ScheduledReportJobEntity | null> {
+    const [row] = await this.db
+      .select()
+      .from(scheduledReportJobs)
+      .where(eq(scheduledReportJobs.jobKey, jobKey))
+      .limit(1);
+    return row ? this.mapScheduledReportJob(row) : null;
+  }
+
+  async getNotificationPreferences(userId: string): Promise<NotificationPreferencesEntity | null> {
+    const [row] = await this.db
+      .select()
+      .from(notificationPreferences)
+      .where(eq(notificationPreferences.userId, userId))
+      .limit(1);
+    return row ? this.mapNotificationPreferences(row) : null;
+  }
+
+  async upsertNotificationPreferences(
+    userId: string,
+    patch: Partial<{
+      inAppEnabled: boolean;
+      whatsappEnabled: boolean;
+      dailyMarketReports: boolean;
+      preMarketReports: boolean;
+      postMarketReports: boolean;
+      weeklyReports: boolean;
+      watchlistAlerts: boolean;
+      portfolioAlerts: boolean;
+      riskNotifications: boolean;
+      systemNotifications: boolean;
+      quietHoursIst: string | null;
+    }>,
+  ): Promise<NotificationPreferencesEntity> {
+    const now = new Date();
+    const [row] = await this.db
+      .insert(notificationPreferences)
+      .values({
+        userId,
+        inAppEnabled: patch.inAppEnabled ?? true,
+        whatsappEnabled: patch.whatsappEnabled ?? false,
+        dailyMarketReports: patch.dailyMarketReports ?? true,
+        preMarketReports: patch.preMarketReports ?? false,
+        postMarketReports: patch.postMarketReports ?? true,
+        weeklyReports: patch.weeklyReports ?? true,
+        watchlistAlerts: patch.watchlistAlerts ?? true,
+        portfolioAlerts: patch.portfolioAlerts ?? true,
+        riskNotifications: patch.riskNotifications ?? true,
+        systemNotifications: patch.systemNotifications ?? true,
+        quietHoursIst: patch.quietHoursIst ?? null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: notificationPreferences.userId,
+        set: {
+          ...(patch.inAppEnabled !== undefined ? { inAppEnabled: patch.inAppEnabled } : {}),
+          ...(patch.whatsappEnabled !== undefined
+            ? { whatsappEnabled: patch.whatsappEnabled }
+            : {}),
+          ...(patch.dailyMarketReports !== undefined
+            ? { dailyMarketReports: patch.dailyMarketReports }
+            : {}),
+          ...(patch.preMarketReports !== undefined
+            ? { preMarketReports: patch.preMarketReports }
+            : {}),
+          ...(patch.postMarketReports !== undefined
+            ? { postMarketReports: patch.postMarketReports }
+            : {}),
+          ...(patch.weeklyReports !== undefined ? { weeklyReports: patch.weeklyReports } : {}),
+          ...(patch.watchlistAlerts !== undefined
+            ? { watchlistAlerts: patch.watchlistAlerts }
+            : {}),
+          ...(patch.portfolioAlerts !== undefined
+            ? { portfolioAlerts: patch.portfolioAlerts }
+            : {}),
+          ...(patch.riskNotifications !== undefined
+            ? { riskNotifications: patch.riskNotifications }
+            : {}),
+          ...(patch.systemNotifications !== undefined
+            ? { systemNotifications: patch.systemNotifications }
+            : {}),
+          ...(patch.quietHoursIst !== undefined ? { quietHoursIst: patch.quietHoursIst } : {}),
+          updatedAt: now,
+        },
+      })
+      .returning();
+    return this.mapNotificationPreferences(row);
+  }
+
+  async getWhatsAppConsentByUserId(userId: string): Promise<WhatsAppConsentEntity | null> {
+    const [row] = await this.db
+      .select()
+      .from(whatsappConsents)
+      .where(eq(whatsappConsents.userId, userId))
+      .limit(1);
+    return row ? this.mapWhatsAppConsent(row) : null;
+  }
+
+  async findWhatsAppConsentsByPhoneHash(phoneHash: string): Promise<WhatsAppConsentEntity[]> {
+    const rows = await this.db
+      .select()
+      .from(whatsappConsents)
+      .where(eq(whatsappConsents.phoneHash, phoneHash));
+    return rows.map((row) => this.mapWhatsAppConsent(row));
+  }
+
+  async upsertWhatsAppConsent(input: {
+    userId: string;
+    phoneHash: string;
+    phoneEncrypted: string;
+    phoneMasked: string;
+    phoneVerified: boolean;
+    verificationCodeHash: string | null;
+    verificationExpiresAt: string | null;
+    verificationAttempts: number;
+    phoneVerifiedAt: string | null;
+    consentStatus: ConsentStatus;
+    consentGiven: boolean;
+    consentTimestamp: string | null;
+    consentSource: string | null;
+    consentVersion: string;
+    selectedCategories: NotificationCategory[];
+    optOutStatus: boolean;
+    revokedAt: string | null;
+    auditHistory: ConsentAuditEntry[];
+  }): Promise<WhatsAppConsentEntity> {
+    const now = new Date();
+    const [row] = await this.db
+      .insert(whatsappConsents)
+      .values({
+        userId: input.userId,
+        phoneHash: input.phoneHash,
+        phoneEncrypted: input.phoneEncrypted,
+        phoneMasked: input.phoneMasked,
+        phoneVerified: input.phoneVerified,
+        verificationCodeHash: input.verificationCodeHash,
+        verificationExpiresAt: input.verificationExpiresAt
+          ? new Date(input.verificationExpiresAt)
+          : null,
+        verificationAttempts: input.verificationAttempts,
+        phoneVerifiedAt: input.phoneVerifiedAt ? new Date(input.phoneVerifiedAt) : null,
+        consentStatus: input.consentStatus,
+        consentGiven: input.consentGiven,
+        consentTimestamp: input.consentTimestamp ? new Date(input.consentTimestamp) : null,
+        consentSource: input.consentSource,
+        consentVersion: input.consentVersion,
+        selectedCategories: input.selectedCategories,
+        optOutStatus: input.optOutStatus,
+        revokedAt: input.revokedAt ? new Date(input.revokedAt) : null,
+        auditHistory: input.auditHistory as unknown as Array<Record<string, unknown>>,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: whatsappConsents.userId,
+        set: {
+          phoneHash: input.phoneHash,
+          phoneEncrypted: input.phoneEncrypted,
+          phoneMasked: input.phoneMasked,
+          phoneVerified: input.phoneVerified,
+          verificationCodeHash: input.verificationCodeHash,
+          verificationExpiresAt: input.verificationExpiresAt
+            ? new Date(input.verificationExpiresAt)
+            : null,
+          verificationAttempts: input.verificationAttempts,
+          phoneVerifiedAt: input.phoneVerifiedAt ? new Date(input.phoneVerifiedAt) : null,
+          consentStatus: input.consentStatus,
+          consentGiven: input.consentGiven,
+          consentTimestamp: input.consentTimestamp ? new Date(input.consentTimestamp) : null,
+          consentSource: input.consentSource,
+          consentVersion: input.consentVersion,
+          selectedCategories: input.selectedCategories,
+          optOutStatus: input.optOutStatus,
+          revokedAt: input.revokedAt ? new Date(input.revokedAt) : null,
+          auditHistory: input.auditHistory as unknown as Array<Record<string, unknown>>,
+          updatedAt: now,
+        },
+      })
+      .returning();
+    return this.mapWhatsAppConsent(row);
+  }
+
+  async deleteWhatsAppConsent(userId: string): Promise<boolean> {
+    const deleted = await this.db
+      .delete(whatsappConsents)
+      .where(eq(whatsappConsents.userId, userId))
+      .returning({ id: whatsappConsents.id });
+    return deleted.length > 0;
+  }
+
+  async listWhatsAppTemplates(): Promise<WhatsAppTemplateRegistryEntity[]> {
+    const rows = await this.db
+      .select()
+      .from(whatsappTemplateRegistry)
+      .orderBy(asc(whatsappTemplateRegistry.templateName));
+    return rows.map((row) => this.mapWhatsAppTemplate(row));
+  }
+
+  async getWhatsAppTemplate(
+    templateId: string,
+    language = 'en',
+  ): Promise<WhatsAppTemplateRegistryEntity | null> {
+    const [row] = await this.db
+      .select()
+      .from(whatsappTemplateRegistry)
+      .where(
+        and(
+          eq(whatsappTemplateRegistry.templateId, templateId),
+          eq(whatsappTemplateRegistry.language, language),
+        ),
+      )
+      .orderBy(desc(whatsappTemplateRegistry.updatedAt))
+      .limit(1);
+    return row ? this.mapWhatsAppTemplate(row) : null;
+  }
+
+  async upsertWhatsAppTemplate(input: {
+    templateId: string;
+    templateName: string;
+    language: string;
+    category: string;
+    approvalStatus: TemplateApprovalStatus;
+    templateVersion: string;
+    variableSchema: Record<string, unknown>;
+    bodyPreview: string;
+    providerTemplateRef: string | null;
+  }): Promise<WhatsAppTemplateRegistryEntity> {
+    const now = new Date();
+    const [row] = await this.db
+      .insert(whatsappTemplateRegistry)
+      .values({
+        templateId: input.templateId,
+        templateName: input.templateName,
+        language: input.language,
+        category: input.category,
+        approvalStatus: input.approvalStatus,
+        templateVersion: input.templateVersion,
+        variableSchema: input.variableSchema,
+        bodyPreview: input.bodyPreview,
+        providerTemplateRef: input.providerTemplateRef,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [
+          whatsappTemplateRegistry.templateId,
+          whatsappTemplateRegistry.language,
+          whatsappTemplateRegistry.templateVersion,
+        ],
+        set: {
+          templateName: input.templateName,
+          category: input.category,
+          approvalStatus: input.approvalStatus,
+          variableSchema: input.variableSchema,
+          bodyPreview: input.bodyPreview,
+          providerTemplateRef: input.providerTemplateRef,
+          updatedAt: now,
+        },
+      })
+      .returning();
+    return this.mapWhatsAppTemplate(row);
+  }
+
+  async createNotificationDeliveryIdempotent(input: {
+    userId: string;
+    channel: NotificationChannel;
+    category: NotificationCategory;
+    title: string;
+    message: string;
+    templateId: string | null;
+    destinationRef: string | null;
+    idempotencyKey: string;
+    payloadMetadata: Record<string, unknown>;
+    deliveryStatus: DeliveryStatus;
+    maxAttempts: number;
+    expiresAt: string | null;
+  }): Promise<{ created: boolean; delivery: NotificationDeliveryEntity }> {
+    const [existing] = await this.db
+      .select()
+      .from(notificationDeliveries)
+      .where(
+        and(
+          eq(notificationDeliveries.userId, input.userId),
+          eq(notificationDeliveries.channel, input.channel),
+          eq(notificationDeliveries.idempotencyKey, input.idempotencyKey),
+        ),
+      )
+      .limit(1);
+    if (existing) {
+      return { created: false, delivery: this.mapNotificationDelivery(existing) };
+    }
+    try {
+      const [created] = await this.db
+        .insert(notificationDeliveries)
+        .values({
+          userId: input.userId,
+          channel: input.channel,
+          category: input.category,
+          title: input.title,
+          message: input.message,
+          templateId: input.templateId,
+          destinationRef: input.destinationRef,
+          idempotencyKey: input.idempotencyKey,
+          payloadMetadata: input.payloadMetadata,
+          deliveryStatus: input.deliveryStatus,
+          maxAttempts: Math.max(1, Math.floor(input.maxAttempts)),
+          expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
+        })
+        .returning();
+      return { created: true, delivery: this.mapNotificationDelivery(created) };
+    } catch (error) {
+      const pgCode =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : null;
+      if (pgCode === '23505') {
+        const [dup] = await this.db
+          .select()
+          .from(notificationDeliveries)
+          .where(
+            and(
+              eq(notificationDeliveries.userId, input.userId),
+              eq(notificationDeliveries.channel, input.channel),
+              eq(notificationDeliveries.idempotencyKey, input.idempotencyKey),
+            ),
+          )
+          .limit(1);
+        if (dup) return { created: false, delivery: this.mapNotificationDelivery(dup) };
+      }
+      mapPgError(error, 'Failed to enqueue notification delivery.');
+    }
+  }
+
+  async updateNotificationDelivery(
+    deliveryId: string,
+    patch: Partial<{
+      deliveryStatus: DeliveryStatus;
+      providerMessageId: string | null;
+      attemptCount: number;
+      nextRetryAt: string | null;
+      readAt: string | null;
+      sentAt: string | null;
+      deliveredAt: string | null;
+      failedAt: string | null;
+      lastErrorCategory: string | null;
+      lastErrorMessage: string | null;
+    }>,
+  ): Promise<NotificationDeliveryEntity | null> {
+    const [updated] = await this.db
+      .update(notificationDeliveries)
+      .set({
+        ...(patch.deliveryStatus !== undefined ? { deliveryStatus: patch.deliveryStatus } : {}),
+        ...(patch.providerMessageId !== undefined
+          ? { providerMessageId: patch.providerMessageId }
+          : {}),
+        ...(patch.attemptCount !== undefined ? { attemptCount: patch.attemptCount } : {}),
+        ...(patch.nextRetryAt !== undefined
+          ? { nextRetryAt: patch.nextRetryAt ? new Date(patch.nextRetryAt) : null }
+          : {}),
+        ...(patch.readAt !== undefined ? { readAt: patch.readAt ? new Date(patch.readAt) : null } : {}),
+        ...(patch.sentAt !== undefined ? { sentAt: patch.sentAt ? new Date(patch.sentAt) : null } : {}),
+        ...(patch.deliveredAt !== undefined
+          ? { deliveredAt: patch.deliveredAt ? new Date(patch.deliveredAt) : null }
+          : {}),
+        ...(patch.failedAt !== undefined
+          ? { failedAt: patch.failedAt ? new Date(patch.failedAt) : null }
+          : {}),
+        ...(patch.lastErrorCategory !== undefined
+          ? { lastErrorCategory: patch.lastErrorCategory }
+          : {}),
+        ...(patch.lastErrorMessage !== undefined
+          ? { lastErrorMessage: patch.lastErrorMessage }
+          : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(notificationDeliveries.id, deliveryId))
+      .returning();
+    return updated ? this.mapNotificationDelivery(updated) : null;
+  }
+
+  async getNotificationDeliveryById(
+    deliveryId: string,
+  ): Promise<NotificationDeliveryEntity | null> {
+    try {
+      const [row] = await this.db
+        .select()
+        .from(notificationDeliveries)
+        .where(eq(notificationDeliveries.id, deliveryId))
+        .limit(1);
+      return row ? this.mapNotificationDelivery(row) : null;
+    } catch (error) {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        String((error as { code?: unknown }).code) === '22P02'
+      ) {
+        return null;
+      }
+      mapPgError(error, 'Failed to fetch notification delivery.');
+    }
+  }
+
+  async getNotificationDeliveryByProviderMessageId(
+    providerMessageId: string,
+  ): Promise<NotificationDeliveryEntity | null> {
+    const [row] = await this.db
+      .select()
+      .from(notificationDeliveries)
+      .where(eq(notificationDeliveries.providerMessageId, providerMessageId))
+      .limit(1);
+    return row ? this.mapNotificationDelivery(row) : null;
+  }
+
+  async listUserNotificationDeliveries(
+    userId: string,
+    options?: {
+      channel?: NotificationChannel;
+      category?: NotificationCategory;
+      unreadOnly?: boolean;
+      limit?: number;
+      offset?: number;
+    },
+  ): Promise<NotificationDeliveryEntity[]> {
+    const conditions = [eq(notificationDeliveries.userId, userId)];
+    if (options?.channel) {
+      conditions.push(eq(notificationDeliveries.channel, options.channel));
+    }
+    if (options?.category) {
+      conditions.push(eq(notificationDeliveries.category, options.category));
+    }
+    if (options?.unreadOnly) {
+      conditions.push(isNull(notificationDeliveries.readAt));
+    }
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(options?.limit ?? 30)));
+    const safeOffset = Math.max(0, Math.floor(options?.offset ?? 0));
+    const rows = await this.db
+      .select()
+      .from(notificationDeliveries)
+      .where(and(...conditions))
+      .orderBy(desc(notificationDeliveries.createdAt))
+      .limit(safeLimit)
+      .offset(safeOffset);
+    return rows.map((row) => this.mapNotificationDelivery(row));
+  }
+
+  async markNotificationRead(
+    notificationId: string,
+    userId: string,
+    readAt: string,
+  ): Promise<NotificationDeliveryEntity | null> {
+    try {
+      const ts = new Date(readAt);
+      const [updated] = await this.db
+        .update(notificationDeliveries)
+        .set({
+          readAt: ts,
+          deliveryStatus: 'READ',
+          updatedAt: ts,
+        })
+        .where(
+          and(
+            eq(notificationDeliveries.id, notificationId),
+            eq(notificationDeliveries.userId, userId),
+          ),
+        )
+        .returning();
+      return updated ? this.mapNotificationDelivery(updated) : null;
+    } catch (error) {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        String((error as { code?: unknown }).code) === '22P02'
+      ) {
+        return null;
+      }
+      mapPgError(error, 'Failed to mark notification read.');
+    }
+  }
+
+  async listPendingRetryDeliveries(
+    referenceIso: string,
+    limit: number,
+  ): Promise<NotificationDeliveryEntity[]> {
+    const refDate = new Date(referenceIso);
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const rows = await this.db
+      .select()
+      .from(notificationDeliveries)
+      .where(
+        and(
+          inArray(notificationDeliveries.deliveryStatus, ['QUEUED', 'FAILED']),
+          or(
+            isNull(notificationDeliveries.nextRetryAt),
+            lte(notificationDeliveries.nextRetryAt, refDate),
+          ),
+        ),
+      )
+      .orderBy(asc(notificationDeliveries.createdAt))
+      .limit(safeLimit);
+    return rows.map((row) => this.mapNotificationDelivery(row));
+  }
+
+  async recordWebhookEventIfNew(input: {
+    providerId: string;
+    eventId: string;
+    providerMessageId: string | null;
+    eventType: string;
+    signatureValid: boolean;
+    eventTimestamp: string;
+    processingStatus: 'PROCESSED' | 'DUPLICATE_IGNORED' | 'UNMATCHED' | 'REJECTED';
+    payloadSanitized: Record<string, unknown>;
+  }): Promise<{ created: boolean; event: NotificationWebhookEventEntity }> {
+    const [existing] = await this.db
+      .select()
+      .from(notificationWebhookEvents)
+      .where(
+        and(
+          eq(notificationWebhookEvents.providerId, input.providerId),
+          eq(notificationWebhookEvents.eventId, input.eventId),
+        ),
+      )
+      .limit(1);
+    if (existing) {
+      return { created: false, event: this.mapWebhookEvent(existing) };
+    }
+    try {
+      const [created] = await this.db
+        .insert(notificationWebhookEvents)
+        .values({
+          providerId: input.providerId,
+          eventId: input.eventId,
+          providerMessageId: input.providerMessageId,
+          eventType: input.eventType,
+          signatureValid: input.signatureValid,
+          eventTimestamp: new Date(input.eventTimestamp),
+          processingStatus: input.processingStatus,
+          payloadSanitized: input.payloadSanitized,
+        })
+        .returning();
+      return { created: true, event: this.mapWebhookEvent(created) };
+    } catch (error) {
+      const pgCode =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : null;
+      if (pgCode === '23505') {
+        const [dup] = await this.db
+          .select()
+          .from(notificationWebhookEvents)
+          .where(
+            and(
+              eq(notificationWebhookEvents.providerId, input.providerId),
+              eq(notificationWebhookEvents.eventId, input.eventId),
+            ),
+          )
+          .limit(1);
+        if (dup) return { created: false, event: this.mapWebhookEvent(dup) };
+      }
+      mapPgError(error, 'Failed to store webhook event.');
+    }
   }
 }

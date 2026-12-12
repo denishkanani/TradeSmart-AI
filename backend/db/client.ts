@@ -34,16 +34,21 @@ export function createDatabasePool(env: AppEnvConfig): DatabaseConnection | null
         ? { rejectUnauthorized: false }
         : undefined;
 
-  const pool = new pg.Pool({
-    connectionString: env.database.url,
-    max: env.database.poolMax,
-    idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 5_000,
-    ssl,
-  });
+  try {
+    const pool = new pg.Pool({
+      connectionString: env.database.url,
+      max: env.database.poolMax,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 5_000,
+      ssl,
+    });
 
-  const db = drizzle(pool, { schema });
-  return { pool, db };
+    const db = drizzle(pool, { schema });
+    return { pool, db };
+  } catch (error) {
+    console.warn('[AI Studio] Database not connected — using unconfigured fallback:', error);
+    return null;
+  }
 }
 
 export async function probeDatabaseHealth(

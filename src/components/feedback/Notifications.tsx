@@ -47,6 +47,7 @@ export interface NotificationPanelProps {
   items: NotificationEntry[];
   onClose: () => void;
   onMarkAllRead?: () => void;
+  onOpenCenter?: () => void;
 }
 
 export function NotificationPanel({
@@ -54,6 +55,7 @@ export function NotificationPanel({
   items,
   onClose,
   onMarkAllRead,
+  onOpenCenter,
 }: NotificationPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -78,7 +80,7 @@ export function NotificationPanel({
       <div className="flex items-center justify-between border-b border-[var(--ts-border-subtle)] pb-3">
         <div>
           <h3 className="text-sm font-semibold text-white">Notifications</h3>
-          <p className="text-xs text-[var(--ts-text-muted)]">Price alerts activate in Phase 6</p>
+          <p className="text-xs text-[var(--ts-text-muted)]">Informational Alerts &amp; Reports</p>
         </div>
         <div className="flex items-center gap-2">
           {onMarkAllRead && items.some((i) => i.unread) && (
@@ -105,7 +107,7 @@ export function NotificationPanel({
         {items.length === 0 ? (
           <EmptyState
             title="No notifications"
-            description="System notices and future NSE/BSE alert triggers will appear here."
+            description="Portfolio threshold alerts and IST market summaries appear here."
           />
         ) : (
           items.map((item) => (
@@ -130,6 +132,21 @@ export function NotificationPanel({
           ))
         )}
       </div>
+
+      {onOpenCenter && (
+        <div className="mt-3 border-t border-[var(--ts-border-subtle)] pt-2.5 text-right">
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenCenter();
+            }}
+            className="text-xs font-medium text-emerald-400 hover:text-emerald-300"
+          >
+            Open Notification Center &amp; WhatsApp Settings →
+          </button>
+        </div>
+      )}
     </div>
   );
 }

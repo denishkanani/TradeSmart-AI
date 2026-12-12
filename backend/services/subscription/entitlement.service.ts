@@ -65,7 +65,8 @@ export class EntitlementService {
       | 'dailyAiRequests'
       | 'aiResearchHistory'
       | 'riskHistory'
-      | 'scenarioShocks',
+      | 'scenarioShocks'
+      | 'reportHistory',
     currentUsage: number,
   ): { allowed: boolean; limit: number; remaining: number } {
     const limits = this.catalog[tier].limits;
@@ -85,6 +86,7 @@ export class EntitlementService {
       aiResearchHistory: limits.maxAiResearchHistory,
       riskHistory: limits.maxRiskHistory,
       scenarioShocks: limits.maxScenarioShocks,
+      reportHistory: limits.maxReportHistory,
     };
     const limit = limitMap[resource];
     const allowed = currentUsage < limit;
