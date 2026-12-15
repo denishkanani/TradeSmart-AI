@@ -1,0 +1,112 @@
+@import "tailwindcss";
+@import "./styles/tokens.css";
+
+@layer base {
+  html {
+    background-color: var(--ts-bg-canvas);
+    color: var(--ts-text-primary);
+    font-family: var(--ts-font-body);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--ts-bg-canvas);
+    color: var(--ts-text-primary);
+    overflow-x: clip;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--ts-font-display);
+    letter-spacing: -0.015em;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  a[href],
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: none;
+    box-shadow: var(--ts-glow-focus);
+  }
+}
+
+.ts-tabular {
+  font-family: var(--ts-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.ts-glass-surface {
+  background: var(--ts-bg-glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--ts-border-subtle);
+}
+
+.ts-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.ts-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes ts-bull-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.78;
+    transform: scale(1.03);
+  }
+}
+
+@keyframes ts-bull-float {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -4px, 0);
+  }
+}
+
+.ts-bull-ambient {
+  animation: ts-bull-pulse 6s var(--ts-ease-standard) infinite;
+}
+
+.ts-bull-float {
+  animation: ts-bull-float 6s var(--ts-ease-standard) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .ts-bull-ambient {
+    animation: none !important;
+    opacity: 0.55;
+  }
+
+  .ts-bull-float {
+    animation: none !important;
+    transform: none !important;
+  }
+}

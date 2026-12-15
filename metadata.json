@@ -1,0 +1,6 @@
+{
+  "name": "TradeSmart AI",
+  "description": "Indian stock market intelligence and portfolio management platform focused on NSE and BSE.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
