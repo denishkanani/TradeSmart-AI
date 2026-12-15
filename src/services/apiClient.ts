@@ -1467,3 +1467,42 @@ export function deleteAngelOneCredentials(
     accessToken,
   });
 }
+
+export function loginAngelOneAccount(
+  accessToken: string,
+  input: { pin: string; totp: string },
+): Promise<{
+  connected: boolean;
+  status: 'CONNECTED';
+  sessionExpiresAt: string;
+  message: string;
+}> {
+  return apiRequest('/users/me/angelone/login', {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+export interface AngelOneFeedTicketResponseDto {
+  ticket: string;
+  expiresInSeconds: number;
+  instruments: Array<{
+    exchangeType: 1 | 3;
+    token: string;
+    exchange: 'NSE' | 'BSE';
+    symbol: string;
+  }>;
+  message: string;
+}
+
+export function createAngelOneFeedTicket(
+  accessToken: string,
+  subscriptions: Array<{ exchange: 'NSE' | 'BSE'; symbol: string }>,
+): Promise<AngelOneFeedTicketResponseDto> {
+  return apiRequest('/users/me/angelone/feed-ticket', {
+    method: 'POST',
+    body: { subscriptions },
+    accessToken,
+  });
+}

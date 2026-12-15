@@ -27,6 +27,7 @@ import {
   deleteAngelOneCredentials,
   fetchAngelOneConnectionStatus,
   saveAngelOneCredentials,
+  loginAngelOneAccount,
   AngelOneConnectionStatusDto,
 } from '../services/apiClient';
 import type { PrivacyConsentCatalogItemDto, SessionSummaryDto } from '../types/foundation';
@@ -81,6 +82,10 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
   const [angelOneApiKey, setAngelOneApiKey] = useState('');
   const [angelOneClientCode, setAngelOneClientCode] = useState('');
   const [angelOneConsent, setAngelOneConsent] = useState(false);
+  const [angelOnePin, setAngelOnePin] = useState('');
+  const [angelOneTotp, setAngelOneTotp] = useState('');
+  const [angelOneLoggingIn, setAngelOneLoggingIn] = useState(false);
+  const [angelOneSessionExpiry, setAngelOneSessionExpiry] = useState<string | null>(null);
 
   useEffect(() => {
     if (user?.fullName) setFullName(user.fullName);
@@ -174,6 +179,48 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
     }
   };
 
+  const handleAngelOneLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+    setStatusNotice(null);
+
+    if (!angelOneAvailable || !angelOneStatus?.configured) {
+      setErrorMessage('Save your Angel One API key and client code first. Server connection must also be enabled.');
+      return;
+    }
+
+    if (!/^\d{6}$/.test(angelOneTotp)) {
+      setErrorMessage('Enter a valid six-digit TOTP.');
+      return;
+    }
+
+    setAngelOneLoggingIn(true);
+
+    try {
+      const result = await executeWithAuth((token) =>
+        loginAngelOneAccount(token, {
+          pin: angelOnePin,
+          totp: angelOneTotp,
+        }),
+      );
+
+      setAngelOneStatus((current) =>
+        current ? { ...current, status: 'CONNECTED' } : current,
+      );
+      setAngelOneSessionExpiry(result.sessionExpiresAt);
+      setAngelOnePin('');
+      setAngelOneTotp('');
+      setStatusNotice(result.message || 'Angel One account connected successfully.');
+    } catch (error) {
+      setAngelOnePin('');
+      setAngelOneTotp('');
+      setErrorMessage(
+        error instanceof Error ? error.message : 'Angel One login failed. Please verify your PIN and TOTP.',
+      );
+    } finally {
+      setAngelOneLoggingIn(false);
+    }
+  };
   const handleDeleteAngelOne = async () => {
     if (!window.confirm('Delete your saved Angel One credentials?')) return;
 
@@ -587,6 +634,61 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
               </form>
             )}
 
+            {angelOneStatus?.configured && angelOneAvailable && (
+              <form onSubmit={handleAngelOneLogin} className="space-y-3 rounded-xl border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] p-4">
+                <div>
+                  <h4 className="text-sm font-semibold text-white">Connect Angel One Session</h4>
+                  <p className="mt-1 text-xs text-[var(--ts-text-muted)]">
+                    Enter your broker PIN and current six-digit authenticator TOTP. These values are used only for this login request.
+                  </p>
+                </div>
+
+                <label className="block space-y-1">
+                  <span className="text-xs text-[var(--ts-text-secondary)]">Angel One PIN</span>
+                  <input
+                    type="password"
+                    value={angelOnePin}
+                    onChange={(e) => setAngelOnePin(e.target.value)}
+                    autoComplete="off"
+                    required
+                    className="w-full rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-base)] px-3 py-2 text-sm text-white outline-none focus:border-emerald-500"
+                    placeholder="Enter broker PIN"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs text-[var(--ts-text-secondary)]">Six-digit TOTP</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    pattern="[0-9]{6}"
+                    value={angelOneTotp}
+                    onChange={(e) => setAngelOneTotp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    autoComplete="one-time-code"
+                    required
+                    className="w-full rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-base)] px-3 py-2 text-sm tracking-[0.3em] text-white outline-none focus:border-emerald-500"
+                    placeholder="000000"
+                  />
+                </label>
+
+                <PrimaryButton
+                  type="submit"
+                  size="sm"
+                  loading={angelOneLoggingIn}
+                  disabled={!angelOnePin || angelOneTotp.length !== 6}
+                  leftIcon={<ShieldCheck className="h-4 w-4" />}
+                >
+                  Connect Angel One
+                </PrimaryButton>
+
+                {angelOneSessionExpiry && (
+                  <p className="text-xs text-[var(--ts-text-muted)]">
+                    Session expiry: {new Date(angelOneSessionExpiry).toLocaleString()}
+                  </p>
+                )}
+              </form>
+            )}
             {angelOneStatus?.configured && (
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ts-border-subtle)] pt-3">
                 <p className="text-xs text-[var(--ts-text-muted)]">
@@ -607,7 +709,7 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
             <p className="text-[11px] leading-relaxed text-[var(--ts-text-muted)]">
               TradeSmart AI is a non-custodial market intelligence platform.
               This feature does not execute trades, access your funds, or
-              create a broker login session. Never share your PIN, password,
+              connect to your personal broker session for market data only. Never share your PIN, password,
               TOTP, JWT, or feed token.
             </p>
           </GlassCard>

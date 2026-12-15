@@ -16,6 +16,7 @@ import { useAuth } from '../context/AuthContext';
 import {
   addWatchlistSymbol,
   createWatchlist,
+  createAngelOneFeedTicket,
   deleteWatchlist,
   fetchWatchlists,
   removeWatchlistSymbol,
@@ -58,6 +59,12 @@ export function WatchlistsPage({
   const { isAuthenticated, isDatabaseConnected, executeWithAuth, user } = useAuth();
   const [watchlists, setWatchlists] = useState<WatchlistWithItemsDto[]>([]);
   const [feedStatus, setFeedStatus] = useState<FeedStatusBannerDto | null>(null);
+  const [liveQuotes, setLiveQuotes] = useState<Record<string, {
+    lastTradedPrice: number;
+    exchangeTimestamp: number;
+    receivedAt: string;
+  }>>({});
+  const [liveFeedStatus, setLiveFeedStatus] = useState('DISCONNECTED');
   const [quota, setQuota] = useState<{
     maxWatchlists: number;
     maxSymbolsPerWatchlist: number;
@@ -127,6 +134,209 @@ export function WatchlistsPage({
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  // Angel One private live feed: subscribe only to symbols in the current watchlists.
+  const liveSubscriptionKey = JSON.stringify(
+    [...new Map(
+      watchlists.flatMap((list) =>
+        list.items.map((item) => [
+          `${item.exchange}:${item.symbol}`,
+          { exchange: item.exchange, symbol: item.symbol },
+        ] as const),
+      ),
+    ).values()].filter(
+      (item) => item.exchange === 'NSE' || item.exchange === 'BSE',
+    ),
+  );
+
+  useEffect(() => {
+    if (!isAuthenticated || !liveSubscriptionKey || liveSubscriptionKey === '[]') {
+      setLiveFeedStatus('DISCONNECTED');
+      setLiveQuotes({});
+      return;
+    }
+
+    let cancelled = false;
+    let socket: WebSocket | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryCount = 0;
+    let sessionExpired = false;
+
+    const scheduleReconnect = () => {
+      if (cancelled || retryTimer) return;
+
+      if (retryCount >= 8) {
+        setLiveFeedStatus('RECONNECT_LIMIT_REACHED');
+        return;
+      }
+
+      const delay = Math.min(2_000 * (2 ** retryCount), 30_000);
+      retryCount += 1;
+      setLiveFeedStatus('RECONNECTING');
+
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        void connectLiveFeed();
+      }, delay);
+    };
+
+    const connectLiveFeed = async () => {
+      if (cancelled) return;
+
+      try {
+        setLiveFeedStatus(retryCount > 0 ? 'RECONNECTING' : 'CONNECTING');
+
+        const subscriptions = JSON.parse(liveSubscriptionKey) as Array<{
+          exchange: 'NSE' | 'BSE';
+          symbol: string;
+        }>;
+
+        // Every reconnect must obtain a fresh, single-use ticket.
+        const ticketData = await executeWithAuth((token) =>
+          createAngelOneFeedTicket(token, subscriptions),
+        );
+
+        if (cancelled) return;
+
+        const instrumentMap = new Map(
+          ticketData.instruments.map((instrument) => [
+            `${instrument.exchangeType}:${instrument.token}`,
+            `${instrument.exchange}:${instrument.symbol}`,
+          ]),
+        );
+
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const nextSocket = new WebSocket(
+          `${protocol}//${window.location.host}/api/v1/angelone/live`,
+          ['tradesmart-live', `ticket.${ticketData.ticket}`],
+        );
+
+        socket = nextSocket;
+
+        nextSocket.onopen = () => {
+          if (!cancelled) setLiveFeedStatus('CONNECTED');
+        };
+
+        nextSocket.onmessage = (event) => {
+          if (cancelled || typeof event.data !== 'string') return;
+
+          try {
+            const message = JSON.parse(event.data) as {
+              type?: string;
+              data?: {
+                exchangeType?: number;
+                token?: string;
+                lastTradedPrice?: number;
+                exchangeTimestamp?: number;
+                receivedAt?: string;
+              };
+              message?: string;
+            };
+
+            if (message.type === 'connected') {
+              setLiveFeedStatus('CONNECTED');
+              return;
+            }
+
+            if (message.type === 'status') {
+              if (message.data?.toString() === 'CONNECTED') {
+                setLiveFeedStatus('CONNECTED');
+              }
+              return;
+            }
+
+            if (message.type === 'error') {
+              const errorText = message.message ?? '';
+              const isSessionExpired =
+                /session|login|credential|token expired|unauthorized/i.test(errorText);
+
+              sessionExpired = isSessionExpired;
+
+              if (sessionExpired) {
+                setLiveQuotes({});
+                setLiveFeedStatus('SESSION_REQUIRED');
+              } else {
+                setLiveFeedStatus('ERROR');
+              }
+
+              nextSocket.close();
+              return;
+            }
+
+            if (message.type !== 'tick' || !message.data) return;
+
+            const tick = message.data;
+            const key = `${tick.exchangeType}:${tick.token}`;
+            const watchlistKey = instrumentMap.get(key);
+
+            if (
+              !watchlistKey ||
+              typeof tick.lastTradedPrice !== 'number' ||
+              !Number.isFinite(tick.lastTradedPrice) ||
+              tick.lastTradedPrice < 0
+            ) return;
+
+            retryCount = 0;
+
+            setLiveQuotes((previous) => ({
+              ...previous,
+              [watchlistKey]: {
+                lastTradedPrice: tick.lastTradedPrice!,
+                exchangeTimestamp: tick.exchangeTimestamp ?? Date.now(),
+                receivedAt: tick.receivedAt ?? new Date().toISOString(),
+              },
+            }));
+            setLiveFeedStatus('CONNECTED');
+          } catch {
+            // Ignore malformed frames; never fabricate a quote.
+          }
+        };
+
+        nextSocket.onerror = () => {
+          if (!cancelled) setLiveFeedStatus('ERROR');
+        };
+
+        nextSocket.onclose = () => {
+          if (cancelled) return;
+
+          if (sessionExpired) {
+            setLiveFeedStatus('SESSION_REQUIRED');
+            setLiveQuotes({});
+            return;
+          }
+
+          setLiveFeedStatus('DISCONNECTED');
+          scheduleReconnect();
+        };
+      } catch (error) {
+        if (cancelled) return;
+
+        const message = error instanceof Error ? error.message : '';
+        const requiresLogin = /session|login|credential|not configured/i.test(message);
+
+        if (requiresLogin) {
+          sessionExpired = true;
+          setLiveQuotes({});
+          setLiveFeedStatus('SESSION_REQUIRED');
+        } else {
+          setLiveFeedStatus('UNAVAILABLE');
+          scheduleReconnect();
+        }
+      }
+    };
+
+    void connectLiveFeed();
+
+    return () => {
+      cancelled = true;
+
+      if (retryTimer) clearTimeout(retryTimer);
+
+      if (socket && socket.readyState < WebSocket.CLOSING) {
+        socket.close(1000, 'Watchlist subscription changed');
+      }
+    };
+  }, [executeWithAuth, isAuthenticated, liveSubscriptionKey]);
 
   const handleCreateWatchlist = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -319,6 +529,23 @@ export function WatchlistsPage({
             <span className="ts-tabular text-[var(--ts-text-muted)]">
               Updated: {formatIstTimestamp(feedStatus.lastUpdatedAt)}
             </span>
+          )}
+        </div>
+      )}
+
+      {isAuthenticated && (
+        <div className="flex items-center gap-2 rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] px-4 py-2 text-xs">
+          <span className={`h-2 w-2 rounded-full ${
+            liveFeedStatus === 'CONNECTED' ? 'bg-emerald-400' :
+            ['CONNECTING', 'RECONNECTING'].includes(liveFeedStatus) ? 'bg-amber-400 animate-pulse' :
+            liveFeedStatus === 'ERROR' || liveFeedStatus === 'SESSION_REQUIRED' ? 'bg-rose-400' :
+            'bg-slate-500'
+          }`} />
+          <span className="text-[var(--ts-text-secondary)]">
+            Angel One Live Feed: <strong className="text-white">{liveFeedStatus}</strong>
+          </span>
+          {liveFeedStatus === 'SESSION_REQUIRED' && (
+            <span className="text-amber-300">Connect your Angel One session in Account Security.</span>
           )}
         </div>
       )}
@@ -530,6 +757,8 @@ export function WatchlistsPage({
                         <tbody className="divide-y divide-[var(--ts-border-subtle)]">
                           {wl.items.map((item) => {
                             const q = item.quote;
+                            const liveQuote = liveQuotes[`${item.exchange}:${item.symbol}`];
+                            const displayedPrice = liveQuote?.lastTradedPrice ?? q?.lastPrice ?? null;
                             const pct = q?.changePercent ?? null;
                             const pctColor =
                               pct === null
@@ -567,9 +796,16 @@ export function WatchlistsPage({
                                 </td>
                                 <td className="px-3 py-2 font-medium text-emerald-400">{item.exchange}</td>
                                 <td className="px-3 py-2 text-right ts-tabular">
-                                  {q && q.lastPrice !== null ? (
+                                  {displayedPrice !== null ? (
                                     <div>
-                                      <div className="font-medium text-white">{formatInrAmount(q.lastPrice)}</div>
+                                      <div className="flex items-center justify-end gap-1.5 font-medium text-white">
+                                        {formatInrAmount(displayedPrice)}
+                                        {liveQuote && (
+                                          <span className="rounded bg-emerald-500/15 px-1 py-0.5 text-[9px] font-bold text-emerald-300">
+                                            LIVE
+                                          </span>
+                                        )}
+                                      </div>
                                       <div className={`text-[11px] ${pctColor}`}>
                                         {pct !== null ? `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%` : '—'}
                                       </div>
@@ -579,7 +815,12 @@ export function WatchlistsPage({
                                   )}
                                 </td>
                                 <td className="px-3 py-2 text-right text-[11px] text-[var(--ts-text-muted)]">
-                                  {q ? (
+                                  {liveQuote ? (
+                                    <div>
+                                      <div className="font-semibold text-emerald-300">ANGEL ONE · LIVE</div>
+                                      <div>{formatIstTimestamp(new Date(liveQuote.exchangeTimestamp).toISOString())}</div>
+                                    </div>
+                                  ) : q ? (
                                     <div>
                                       <div className="text-slate-200">
                                         {q.provenance.feedMode} · {q.freshness ?? 'DELAYED'}
