@@ -120,3 +120,37 @@ test('Angel One network identity is reported without exposing credentials', () =
   assert.equal(summary.angelOne.networkIdentityConfigured, true);
   assert.equal(summary.angelOne.userConnectionsEnabled, false);
 });
+test('production compliance gate remains enabled when environment flag is missing', () => {
+  const config = loadEnvConfig({
+    NODE_ENV: 'production',
+  });
+
+  assert.equal(config.compliance.gateEnabled, true);
+});
+
+test('production compliance gate cannot be disabled by an explicit false flag', () => {
+  const config = loadEnvConfig({
+    NODE_ENV: 'production',
+    COMPLIANCE_GATE_ENABLED: 'false',
+  });
+
+  assert.equal(config.compliance.gateEnabled, true);
+});
+
+test('development and test compliance gate still follow the explicit feature flag', () => {
+  const developmentDefault = loadEnvConfig({
+    NODE_ENV: 'development',
+  });
+  const testEnabled = loadEnvConfig({
+    NODE_ENV: 'test',
+    COMPLIANCE_GATE_ENABLED: 'true',
+  });
+  const developmentDisabled = loadEnvConfig({
+    NODE_ENV: 'development',
+    COMPLIANCE_GATE_ENABLED: 'false',
+  });
+
+  assert.equal(developmentDefault.compliance.gateEnabled, false);
+  assert.equal(testEnabled.compliance.gateEnabled, true);
+  assert.equal(developmentDisabled.compliance.gateEnabled, false);
+});

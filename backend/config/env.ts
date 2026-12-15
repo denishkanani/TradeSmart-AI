@@ -648,7 +648,7 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
       },
     },
     compliance: {
-      gateEnabled: source.COMPLIANCE_GATE_ENABLED === 'true',
+      gateEnabled: source.NODE_ENV?.trim().toLowerCase() === 'production' || source.COMPLIANCE_GATE_ENABLED === 'true',
       legalReviewCompleted: source.LEGAL_REVIEW_COMPLETED === 'true',
       marketDataLicenseVerified: source.MARKET_DATA_LICENSE_VERIFIED === 'true',
       applicableRegistrationVerified: source.APPLICABLE_REGISTRATION_VERIFIED === 'true',
@@ -858,13 +858,13 @@ export function validateProductionConfig(config: AppEnvConfig): ProductionConfig
 }
 
 if (
-  config.marketData.activeProviderId === 'unconfigured' ||
-  !config.compliance.marketDataLicenseVerified
-) {
-  errors.push(
-    'A configured market data provider with verified commercial redistribution licensing is required for production.',
-  );
-}
+    config.marketData.activeProviderId === 'unconfigured' ||
+    !config.compliance.marketDataLicenseVerified
+  ) {
+    warnings.push(
+      'Commercial market data is unavailable until a provider and verified redistribution licence are configured. Market-data routes must remain blocked by compliance and provider runtime gates.',
+    );
+  }
   if (config.subscription.paymentGatewayProvider !== 'unconfigured' && !config.subscription.paymentGatewayConfigured) {
     errors.push(`PAYMENT_PROVIDER="${config.subscription.paymentGatewayProvider}" is selected, but its API keys/webhook secret are incomplete.`);
   }

@@ -115,6 +115,22 @@ test('Phase 13: validateProductionConfig fails closed on insecure/missing settin
   assert.doesNotThrow(() => assertProductionStartupConfig(validProd));
 });
 
+test('Phase 13: production startup permits restricted mode when commercial market data is unlicensed', () => {
+  const restrictedProd = buildValidProdEnv({
+    MARKET_DATA_PROVIDER: 'unconfigured',
+    MARKET_DATA_LICENSE_VERIFIED: 'false',
+    COMPLIANCE_GATE_ENABLED: 'true',
+  });
+
+  const result = validateProductionConfig(restrictedProd);
+
+  assert.equal(result.valid, true, `Unexpected errors: ${result.errors.join(', ')}`);
+  assert.equal(result.errors.some((e) => e.toLowerCase().includes('market data')), false);
+  assert.ok(
+    result.warnings.some((warning) => warning.includes('Commercial market data is unavailable')),
+  );
+  assert.doesNotThrow(() => assertProductionStartupConfig(restrictedProd));
+});
 test('Phase 13: SSRF guards block metadata, private IPs, embedded creds, and non-HTTP schemes', () => {
   const blockedUrls = [
     'http://169.254.169.254/latest/meta-data',

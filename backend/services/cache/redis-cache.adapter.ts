@@ -22,6 +22,7 @@ export interface RedisClientLike {
   incr(key: string): Promise<number>;
   pexpire(key: string, ms: number): Promise<number>;
   pttl(key: string): Promise<number>;
+  eval(script: string, numberOfKeys: number, ...args: Array<string | number>): Promise<unknown>;
   ping(): Promise<string>;
   quit(): Promise<unknown>;
   disconnect(): void;
@@ -168,17 +169,42 @@ export class RedisCacheAdapter implements CacheBackendAdapter {
     nowMs: number = Date.now(),
   ): Promise<RateLimitCounterResult> {
     const redisKey = this.fullKey(`rl:${key}`);
-    const count = await this.client.incr(redisKey);
-    if (count === 1) {
-      await this.client.pexpire(redisKey, windowMs);
-      return { count, resetAtMs: nowMs + windowMs, distributed: true };
+    const script = `
+      local count = redis.call('INCR', KEYS[1])
+      if count == 1 then
+        redis.call('PEXPIRE', KEYS[1], ARGV[1])
+      end
+      local ttl = redis.call('PTTL', KEYS[1])
+      if ttl < 0 then
+        redis.call('PEXPIRE', KEYS[1], ARGV[1])
+        ttl = tonumber(ARGV[1])
+      end
+      return { count, ttl }
+    `;
+
+    const result = await this.client.eval(script, 1, redisKey, windowMs);
+
+    if (!Array.isArray(result) || result.length !== 2) {
+      throw new Error('Redis rate-limit script returned an invalid result.');
     }
-    const ttlMs = await this.client.pttl(redisKey);
-    const effectiveTtl = ttlMs > 0 ? ttlMs : windowMs;
-    if (ttlMs < 0) {
-      await this.client.pexpire(redisKey, windowMs);
+
+    const count = Number(result[0]);
+    const ttlMs = Number(result[1]);
+
+    if (
+      !Number.isSafeInteger(count) ||
+      count < 1 ||
+      !Number.isFinite(ttlMs) ||
+      ttlMs < 0
+    ) {
+      throw new Error('Redis rate-limit script returned invalid counter values.');
     }
-    return { count, resetAtMs: nowMs + effectiveTtl, distributed: true };
+
+    return {
+      count,
+      resetAtMs: nowMs + ttlMs,
+      distributed: true,
+    };
   }
 
   async ping(): Promise<{ ok: boolean; latencyMs: number | null; message: string }> {

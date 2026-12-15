@@ -29,7 +29,7 @@ import type {
   NormalizedMarketQuote,
 } from '../../backend/providers/market_data/types';
 import type { ChartInterval, Exchange } from '../../backend/schemas/market.schema';
-import type { RedisClientLike } from '../../backend/services/cache/redis-cache.adapter';
+import { RedisCacheAdapter, type RedisClientLike } from '../../backend/services/cache/redis-cache.adapter';
 import type { PaymentFetchImpl } from '../../backend/services/payments/adapters/razorpay.adapter';
 import { InMemoryRelationalStore } from '../helpers/inMemoryRelationalStore';
 
@@ -126,6 +126,40 @@ class FakeSharedRedisStore {
         if (!existing) return -2;
         if (existing.expiresAtMs === null) return -1;
         return Math.max(0, existing.expiresAtMs - Date.now());
+      },
+      async eval(
+        script: string,
+        numberOfKeys: number,
+        ...args: Array<string | number>
+      ): Promise<unknown> {
+        void script;
+        if (store.forceFailure) throw new Error('Redis eval failed');
+        if (numberOfKeys !== 1 || args.length < 2) {
+          throw new Error('Invalid fake Redis EVAL arguments.');
+        }
+
+        const key = String(args[0]);
+        const ttlMs = Number(args[1]);
+
+        if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
+          throw new Error('Invalid fake Redis EVAL TTL.');
+        }
+
+        const existing = pruneIfExpired(key);
+        const current = existing ? Number.parseInt(existing.value, 10) || 0 : 0;
+        const next = current + 1;
+
+        let expiresAtMs = existing?.expiresAtMs ?? null;
+        if (next === 1 || expiresAtMs === null) {
+          expiresAtMs = Date.now() + ttlMs;
+        }
+
+        store.kv.set(key, {
+          value: String(next),
+          expiresAtMs,
+        });
+
+        return [next, Math.max(0, expiresAtMs - Date.now())];
       },
       async ping(): Promise<string> {
         store.pingCount += 1;
@@ -872,6 +906,34 @@ test('Phase 12.3 — Raw-body Razorpay & Cashfree webhooks: invalid signature 40
   }
 });
 
+test('Phase 12.3 — Redis adapter handles concurrent rate-limit increments through EVAL', async () => {
+  const sharedRedis = new FakeSharedRedisStore();
+  const adapter = new RedisCacheAdapter({
+    url: 'redis://127.0.0.1:6379',
+    clientFactory: () => sharedRedis.createClient(),
+  });
+
+  try {
+    const results = await Promise.all(
+      Array.from({ length: 40 }, () =>
+        adapter.incrWithWindow('atomic-concurrency-test', 60000, 1000),
+      ),
+    );
+
+    const counts = results.map((result) => result.count).sort((a, b) => a - b);
+
+    assert.deepEqual(
+      counts,
+      Array.from({ length: 40 }, (_, index) => index + 1),
+    );
+
+    assert.ok(results.every((result) => result.distributed));
+    assert.ok(results.every((result) => result.resetAtMs > 1000));
+    assert.ok(results.every((result) => result.resetAtMs <= 61000));
+  } finally {
+    await adapter.shutdown();
+  }
+});
 test('Phase 12.4 — Distributed Redis shared cache across two API instances, provenance preservation, and Degraded fallback + recovery', async () => {
   const sharedRedis = new FakeSharedRedisStore();
   const callsA = { quotes: 0 };

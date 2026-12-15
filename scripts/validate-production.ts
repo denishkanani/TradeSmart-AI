@@ -54,6 +54,8 @@ function main() {
       JWT_ACCESS_SECRET: 'prod_access_secret_minimum_32_characters_alpha',
       JWT_REFRESH_SECRET: 'prod_refresh_secret_minimum_32_characters_beta',
       MARKET_DATA_PROVIDER: 'twelvedata',
+      // Synthetic CI fixture only; not evidence of a real provider license.
+      MARKET_DATA_LICENSE_VERIFIED: 'true',
       MARKET_DATA_ALLOW_MOCK_ENDPOINTS: 'false',
       PAYMENT_PROVIDER: 'unconfigured',
       COMPLIANCE_GATE_ENABLED: 'true',

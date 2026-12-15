@@ -31,6 +31,36 @@ services:
         sync: false
       - key: MARKET_DATA_PROVIDER
         sync: false
+      - key: TWELVEDATA_API_KEY
+        sync: false
+      - key: KITE_API_KEY
+        sync: false
+      - key: KITE_API_SECRET
+        sync: false
+      - key: KITE_ACCESS_TOKEN
+        sync: false
+      - key: UPSTOX_API_KEY
+        sync: false
+      - key: UPSTOX_API_SECRET
+        sync: false
+      - key: UPSTOX_ACCESS_TOKEN
+        sync: false
+      - key: MARKET_DATA_LICENSE_VERIFIED
+        sync: false
+      - key: LEGAL_REVIEW_COMPLETED
+        sync: false
+      - key: APPLICABLE_REGISTRATION_VERIFIED
+        sync: false
+      - key: GRIEVANCE_OFFICER_NAME
+        sync: false
+      - key: GRIEVANCE_OFFICER_EMAIL
+        sync: false
+      - key: GRIEVANCE_OFFICER_PHONE
+        sync: false
+      - key: GRIEVANCE_OFFICER_ADDRESS
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
       - key: MARKET_DATA_ALLOW_MOCK_ENDPOINTS
         value: 'false'
       - key: PAYMENT_PROVIDER
