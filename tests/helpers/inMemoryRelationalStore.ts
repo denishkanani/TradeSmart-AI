@@ -7,6 +7,8 @@
 import crypto from 'node:crypto';
 import {
   RepositoryError,
+  type AngelOneConnectionRecord,
+  type AngelOneConnectionStatus,
   type PersistenceRepository,
   type WatchlistWithItems,
 } from '../../backend/db/repository.types';
@@ -99,6 +101,7 @@ interface RelationalSnapshot {
   paymentWebhookEvents: Map<string, PaymentWebhookEventEntity>;
   paymentRefunds: Map<string, PaymentRefundEntity>;
   privacyConsents: Map<string, PrivacyConsentEntity>;
+  angelOneConnections: Map<string, AngelOneConnectionRecord>;
 }
 
 function cloneSnapshot(src: RelationalSnapshot): RelationalSnapshot {
@@ -206,6 +209,12 @@ function cloneSnapshot(src: RelationalSnapshot): RelationalSnapshot {
     privacyConsents: new Map(
       [...src.privacyConsents.entries()].map(([k, v]) => [k, structuredClone(v)]),
     ),
+        angelOneConnections: new Map(
+      [...src.angelOneConnections.entries()].map(([k, v]) => [
+        k,
+        structuredClone(v),
+      ]),
+    ),
   };
 }
 
@@ -242,6 +251,7 @@ export class InMemoryRelationalStore implements PersistenceRepository {
     paymentWebhookEvents: new Map(),
     paymentRefunds: new Map(),
     privacyConsents: new Map(),
+    angelOneConnections: new Map(),
   };
 
   getAuditLogs(): AuditLogEntity[] {
@@ -408,6 +418,11 @@ export class InMemoryRelationalStore implements PersistenceRepository {
     return { ...session };
   }
 
+  async findRefreshSessionById(sessionId: string): Promise<RefreshSessionEntity | null> {
+  const session = this.state.refreshSessions.get(sessionId);
+  return session ? { ...session } : null;
+}
+  
   async findRefreshSessionByTokenHash(tokenHash: string): Promise<RefreshSessionEntity | null> {
     for (const s of this.state.refreshSessions.values()) {
       if (s.tokenHash === tokenHash) return { ...s };
@@ -2521,6 +2536,97 @@ export class InMemoryRelationalStore implements PersistenceRepository {
     return structuredClone(created);
   }
 
+    // Phase 14: Private per-user Angel One SmartAPI connections.
+  // Only authenticated user-scoped repository operations are allowed.
+
+  async getAngelOneConnectionByUserId(
+    userId: string,
+  ): Promise<AngelOneConnectionRecord | null> {
+    const connection = this.state.angelOneConnections.get(userId);
+
+    return connection ? structuredClone(connection) : null;
+  }
+
+  async upsertAngelOneConnection(input: {
+    userId: string;
+    apiKeyCiphertext: string;
+    clientCodeCiphertext: string;
+    encryptionVersion: string;
+    connectionStatus: AngelOneConnectionStatus;
+    consentVersion: string;
+    consentGrantedAt: string;
+  }): Promise<AngelOneConnectionRecord> {
+    if (!this.state.users.has(input.userId)) {
+      throw new RepositoryError(
+        'FOREIGN_KEY_VIOLATION',
+        'Angel One connection user does not exist.',
+      );
+    }
+
+    const existing = this.state.angelOneConnections.get(input.userId);
+    const now = new Date().toISOString();
+
+    const connection: AngelOneConnectionRecord = {
+      id: existing?.id ?? crypto.randomUUID(),
+      userId: input.userId,
+
+      apiKeyCiphertext: input.apiKeyCiphertext,
+      clientCodeCiphertext: input.clientCodeCiphertext,
+
+      encryptionVersion: input.encryptionVersion,
+      connectionStatus: input.connectionStatus,
+
+      consentVersion: input.consentVersion,
+      consentGrantedAt: input.consentGrantedAt,
+
+      consentRevokedAt: null,
+
+      connectedAt: existing?.connectedAt ?? null,
+      lastConnectedAt: existing?.lastConnectedAt ?? null,
+      lastErrorCode: null,
+
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+
+    this.state.angelOneConnections.set(input.userId, connection);
+
+    return structuredClone(connection);
+  }
+
+  async updateAngelOneConnection(
+    userId: string,
+    patch: Partial<{
+      connectionStatus: AngelOneConnectionStatus;
+      consentRevokedAt: string | null;
+      connectedAt: string | null;
+      lastConnectedAt: string | null;
+      lastErrorCode: string | null;
+    }>,
+  ): Promise<AngelOneConnectionRecord | null> {
+    const existing = this.state.angelOneConnections.get(userId);
+
+    if (!existing) {
+      return null;
+    }
+
+    const updated: AngelOneConnectionRecord = {
+      ...existing,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+
+    this.state.angelOneConnections.set(userId, updated);
+
+    return structuredClone(updated);
+  }
+
+  async deleteAngelOneConnectionByUserId(
+    userId: string,
+  ): Promise<boolean> {
+    return this.state.angelOneConnections.delete(userId);
+  }
+  
   async listAuditLogs(limit: number, actionPrefix?: string): Promise<AuditLogEntity[]> {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
     return [...this.state.auditLogs]
@@ -2540,6 +2646,8 @@ export class InMemoryRelationalStore implements PersistenceRepository {
 
   async deleteUserAccountData(userId: string): Promise<boolean> {
     if (!this.state.users.has(userId)) return false;
+    // Phase 14: Remove the user's private Angel One credentials.
+    this.state.angelOneConnections.delete(userId);
     this.state.users.delete(userId);
     for (const [k, v] of this.state.subscriptions.entries()) {
       if (v.userId === userId) this.state.subscriptions.delete(k);

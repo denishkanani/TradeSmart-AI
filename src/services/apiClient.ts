@@ -1405,3 +1405,65 @@ export function fetchAdminAuditLogsApi(
 }
 
 
+// Phase 15 — Angel One user credential management
+
+export interface AngelOneConnectionStatusDto {
+  configured: boolean;
+  status:
+    | 'DISCONNECTED'
+    | 'PENDING'
+    | 'CONNECTED'
+    | 'REAUTH_REQUIRED'
+    | 'ERROR';
+  consentVersion: string | null;
+  consentGrantedAt: string | null;
+  connectedAt: string | null;
+  lastConnectedAt: string | null;
+  lastErrorCode: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface AngelOneConnectionResponseDto {
+  connection: AngelOneConnectionStatusDto;
+  connectionAvailable: boolean;
+  message: string;
+}
+
+export function fetchAngelOneConnectionStatus(
+  accessToken: string,
+): Promise<AngelOneConnectionResponseDto> {
+  return apiRequest('/users/me/angelone', {
+    accessToken,
+  });
+}
+
+export function saveAngelOneCredentials(
+  accessToken: string,
+  input: {
+    apiKey: string;
+    clientCode: string;
+    consentAccepted: true;
+  },
+): Promise<{
+  connection: AngelOneConnectionStatusDto;
+  message: string;
+}> {
+  return apiRequest('/users/me/angelone', {
+    method: 'PUT',
+    body: input,
+    accessToken,
+  });
+}
+
+export function deleteAngelOneCredentials(
+  accessToken: string,
+): Promise<{
+  deleted: boolean;
+  message: string;
+}> {
+  return apiRequest('/users/me/angelone', {
+    method: 'DELETE',
+    accessToken,
+  });
+}

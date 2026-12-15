@@ -147,6 +147,20 @@ const SENSITIVE_QUERY_KEYS = new Set([
   'authorization',
   'signature',
   'hub.verify_token',
+
+  // Angel One / broker credentials
+  'clientcode',
+  'client_code',
+  'client-code',
+  'pin',
+  'totp',
+  'feedtoken',
+  'feed_token',
+  'feed-token',
+  'jwt',
+  'jwt_token',
+  'session_token',
+  'auth_token',
 ]);
 
 export function sanitizeUrlPathForLogs(rawUrl: string): string {
@@ -170,7 +184,21 @@ export function sanitizeUrlPathForLogs(rawUrl: string): string {
 
 export function sanitizeLogMessage(raw: string): string {
   return raw
-    .replace(/((?:postgres(?:ql)?|rediss?):\/\/[^:\s]+:)[^@\s]+@/gi, '$1[REDACTED]@')
-    .replace(/(Bearer\s+)[A-Za-z0-9\-._~+/]+=*/gi, '$1[REDACTED]')
-    .replace(/((?:api[_-]?key|secret|token|password)\s*[=:]\s*)[^\s,;]+/gi, '$1[REDACTED]');
+    // PostgreSQL / Redis connection passwords
+    .replace(
+      /((?:postgres(?:ql)?|rediss?):\/\/[^:\s]+:)[^@\s]+@/gi,
+      '$1[REDACTED]@',
+    )
+
+    // Bearer tokens
+    .replace(
+      /(Bearer\s+)[A-Za-z0-9\-._~+/]+=*/gi,
+      '$1[REDACTED]',
+    )
+
+    // Sensitive key=value or key: value patterns
+    .replace(
+      /((?:"|')?(?:api[_-]?key|client[_-]?code|secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|feed[_-]?token|jwt(?:[_-]?token)?|password|passwd|pin|totp|authorization|signature)(?:"|')?\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&}]+)/gi,
+      '$1[REDACTED]',
+    );
 }

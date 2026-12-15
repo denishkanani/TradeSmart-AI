@@ -302,7 +302,7 @@ function createFakeMarketProvider(callCounter: { quotes: number }): MarketDataPr
         supportedModes: ['DELAYED', 'HISTORICAL'],
         supportedIntervals: ['15m', '1h', '1D', '1W', '1M'] as ChartInterval[],
         requiresPaidLicenseForLive: false,
-        commercialRedistributionAllowed: false,
+        commercialRedistributionAllowed: true,
         isConfigured: true,
         supportsQuotes: true,
         supportsHistorical: true,
@@ -878,13 +878,14 @@ test('Phase 12.4 — Distributed Redis shared cache across two API instances, pr
   const callsB = { quotes: 0 };
   const store = new InMemoryRelationalStore();
   const env = buildTestEnv({
-    REDIS_URL: 'redis://default:supersecretpass@127.0.0.1:6379',
-    REDIS_ENABLED: 'true',
-    REDIS_KEY_PREFIX: 'ts_p12_test:',
-    MARKET_DATA_PROVIDER: 'twelvedata-delayed',
-    MARKET_DATA_ACTIVE_PROVIDER: 'twelvedata-delayed',
-    MARKET_DATA_ALLOWED_MODES: 'DELAYED,HISTORICAL,MOCK',
-  });
+  REDIS_URL: 'redis://default:supersecretpass@127.0.0.1:6379',
+  REDIS_ENABLED: 'true',
+  REDIS_KEY_PREFIX: 'ts_p12_test:',
+  MARKET_DATA_PROVIDER: 'twelvedata-delayed',
+  MARKET_DATA_ACTIVE_PROVIDER: 'twelvedata-delayed',
+  MARKET_DATA_ALLOWED_MODES: 'DELAYED,HISTORICAL,MOCK',
+  MARKET_DATA_LICENSE_VERIFIED: 'true',
+});
 
   const srvA = await startTestServer(env, {
     repository: store,
@@ -1046,6 +1047,24 @@ test('Phase 12.6 — Pre-launch compliance gate blocking vs passing, and DPDP co
     assert.equal(blockedCheckout.status, 403);
     const blockedCheckoutJson = (await blockedCheckout.json()) as { error: { code: string } };
     assert.equal(blockedCheckoutJson.error.code, 'COMPLIANCE_GATE_BLOCKED');
+
+        // Market data must be blocked when commercial redistribution licensing is unverified.
+    const blockedMarketData = await fetch(`${srvBlocked.baseUrl}/api/v1/market/overview`);
+
+    assert.equal(
+      blockedMarketData.status,
+      403,
+      'Expected market data endpoint to block access when licensing is unverified.',
+    );
+
+    const blockedMarketDataJson = (await blockedMarketData.json()) as {
+      error: { code: string };
+    };
+
+    assert.equal(
+      blockedMarketDataJson.error.code,
+      'COMPLIANCE_GATE_BLOCKED',
+    );
 
     // DPDP Consents update & retrieval
     const putConsentRes = await fetch(`${srvBlocked.baseUrl}/api/v1/users/me/consents`, {

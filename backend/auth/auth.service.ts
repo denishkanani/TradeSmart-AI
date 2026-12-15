@@ -60,40 +60,66 @@ export class AuthService implements AuthServiceContract {
   }
 
   async verifyAccessToken(token: string): Promise<AuthSessionClaims> {
-    if (!this.repository.isConfigured) {
-      throw new HttpApiError(
-        503,
-        'DATABASE_NOT_CONFIGURED',
-        'PostgreSQL persistence is not configured. Configure DATABASE_URL to verify sessions.',
-      );
-    }
-
-    let jwtClaims: AuthSessionClaims;
-    try {
-      jwtClaims = await verifyJwtAccessToken(this.env, token);
-    } catch {
-      throw new HttpApiError(401, 'UNAUTHORIZED', 'Access token is invalid or expired.');
-    }
-
-    const user = await this.repository.findUserById(jwtClaims.userId);
-    if (!user) {
-      throw new HttpApiError(401, 'UNAUTHORIZED', 'Account no longer exists.');
-    }
-    if (user.accountStatus !== 'ACTIVE') {
-      throw new HttpApiError(403, 'ACCOUNT_INACTIVE', 'Account is suspended or inactive.');
-    }
-
-    // Always resolve live DB role & subscription tier rather than trusting static token claims
-    return {
-      userId: user.id,
-      email: user.email,
-      role: user.role,
-      tier: user.tier,
-      sessionId: jwtClaims.sessionId,
-      issuedAt: jwtClaims.issuedAt,
-      expiresAt: jwtClaims.expiresAt,
-    };
+  if (!this.repository.isConfigured) {
+    throw new HttpApiError(
+      503,
+      'DATABASE_NOT_CONFIGURED',
+      'PostgreSQL persistence is not configured. Configure DATABASE_URL to verify sessions.',
+    );
   }
+
+  let jwtClaims: AuthSessionClaims;
+
+  try {
+    jwtClaims = await verifyJwtAccessToken(this.env, token);
+  } catch {
+    throw new HttpApiError(401, 'UNAUTHORIZED', 'Access token is invalid or expired.');
+  }
+
+  // Verify the server-side session is still active.
+  if (!jwtClaims.sessionId) {
+  throw new HttpApiError(
+    401,
+    'UNAUTHORIZED',
+    'Access token does not contain a valid session identifier.',
+  );
+}
+
+const session = await this.repository.findRefreshSessionById(jwtClaims.sessionId);
+
+  if (
+    !session ||
+    session.userId !== jwtClaims.userId ||
+    session.revokedAt !== null ||
+    Date.parse(session.expiresAt) <= Date.now()
+  ) {
+    throw new HttpApiError(
+      401,
+      'UNAUTHORIZED',
+      'Access token session is invalid, expired, or revoked. Please sign in again.',
+    );
+  }
+
+  const user = await this.repository.findUserById(jwtClaims.userId);
+
+  if (!user) {
+    throw new HttpApiError(401, 'UNAUTHORIZED', 'Account no longer exists.');
+  }
+
+  if (user.accountStatus !== 'ACTIVE') {
+    throw new HttpApiError(403, 'ACCOUNT_INACTIVE', 'Account is suspended or inactive.');
+  }
+
+  return {
+    userId: user.id,
+    email: user.email,
+    role: user.role,
+    tier: user.tier,
+    sessionId: jwtClaims.sessionId,
+    issuedAt: jwtClaims.issuedAt,
+    expiresAt: jwtClaims.expiresAt,
+  };
+}
 
   async register(
     input: {

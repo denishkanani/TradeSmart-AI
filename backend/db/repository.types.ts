@@ -79,12 +79,71 @@ export class RepositoryError extends Error {
 export interface WatchlistWithItems extends WatchlistEntity {
   items: WatchlistItemEntity[];
 }
+// Phase 14: Private per-user Angel One connection persistence.
+// Ciphertext is returned only to trusted backend services.
+// Never send this record directly in an API response.
+
+export type AngelOneConnectionStatus =
+  | 'DISCONNECTED'
+  | 'PENDING'
+  | 'CONNECTED'
+  | 'REAUTH_REQUIRED'
+  | 'ERROR';
+
+export interface AngelOneConnectionRecord {
+  id: string;
+  userId: string;
+  apiKeyCiphertext: string;
+  clientCodeCiphertext: string;
+  encryptionVersion: string;
+  connectionStatus: AngelOneConnectionStatus;
+  consentVersion: string;
+  consentGrantedAt: string;
+  consentRevokedAt: string | null;
+  connectedAt: string | null;
+  lastConnectedAt: string | null;
+  lastErrorCode: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface PersistenceRepository {
   readonly isConfigured: boolean;
 
   withTransaction<T>(fn: (txRepo: PersistenceRepository) => Promise<T>): Promise<T>;
 
+
+    // Phase 14: Per-user private Angel One SmartAPI connections.
+  // Every method is scoped by authenticated userId.
+
+  getAngelOneConnectionByUserId(
+    userId: string,
+  ): Promise<AngelOneConnectionRecord | null>;
+
+  upsertAngelOneConnection(input: {
+    userId: string;
+    apiKeyCiphertext: string;
+    clientCodeCiphertext: string;
+    encryptionVersion: string;
+    connectionStatus: AngelOneConnectionStatus;
+    consentVersion: string;
+    consentGrantedAt: string;
+  }): Promise<AngelOneConnectionRecord>;
+
+  updateAngelOneConnection(
+    userId: string,
+    patch: Partial<{
+      connectionStatus: AngelOneConnectionStatus;
+      consentRevokedAt: string | null;
+      connectedAt: string | null;
+      lastConnectedAt: string | null;
+      lastErrorCode: string | null;
+    }>,
+  ): Promise<AngelOneConnectionRecord | null>;
+
+  deleteAngelOneConnectionByUserId(
+    userId: string,
+  ): Promise<boolean>;
   // Users
   createUser(input: {
     fullName: string;
@@ -115,6 +174,7 @@ export interface PersistenceRepository {
     deviceLabel: string | null;
   }): Promise<RefreshSessionEntity>;
   findRefreshSessionByTokenHash(tokenHash: string): Promise<RefreshSessionEntity | null>;
+  findRefreshSessionById(sessionId: string): Promise<RefreshSessionEntity | null>;
   listUserRefreshSessions(userId: string): Promise<RefreshSessionEntity[]>;
   rotateRefreshSession(
     oldSessionId: string,

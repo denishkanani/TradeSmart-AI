@@ -98,6 +98,7 @@ export interface AppEnvConfig {
       twelveData: boolean;
       genericVendor: boolean;
     };
+      
     providerCredentials: {
       kiteApiKey: string | null;
       kiteApiSecret: string | null;
@@ -108,6 +109,15 @@ export interface AppEnvConfig {
       twelveDataApiKey: string | null;
     };
   };
+      angelOne: {
+    credentialEncryptionKey: string | null;
+    userConnectionsEnabled: boolean;
+    commercialApprovalConfirmed: boolean;
+    clientLocalIp: string | null;
+    clientPublicIp: string | null;
+    macAddress: string | null;
+  };
+  
   rateLimit: {
     windowMs: number;
     maxRequests: number;
@@ -287,6 +297,56 @@ function parseAllowedModes(raw: string | undefined): DataFeedMode[] {
 }
 
 export function loadEnvConfig(source: Record<string, string | undefined> = process.env): AppEnvConfig {
+  
+    const angelOneCredentialEncryptionKey =
+    normalizeOptionalSecret(source.ANGELONE_CREDENTIAL_ENCRYPTION_KEY);
+
+  const angelOneUserConnectionsRequested =
+    source.ANGELONE_USER_CONNECTIONS_ENABLED?.trim().toLowerCase() === 'true';
+
+  const angelOneCommercialApprovalConfirmed =
+    source.ANGELONE_COMMERCIAL_APPROVAL_CONFIRMED?.trim().toLowerCase() === 'true';
+
+  const angelOneClientLocalIp =
+    normalizeOptionalSecret(source.ANGELONE_CLIENT_LOCAL_IP);
+
+  const angelOneClientPublicIp =
+    normalizeOptionalSecret(source.ANGELONE_CLIENT_PUBLIC_IP);
+
+  const angelOneMacAddress =
+    normalizeOptionalSecret(source.ANGELONE_MAC_ADDRESS);
+
+  if (
+    angelOneUserConnectionsRequested &&
+    angelOneCredentialEncryptionKey
+  ) {
+    const key = angelOneCredentialEncryptionKey;
+
+    const isHexKey = /^[0-9a-fA-F]{64}$/.test(key);
+
+    let isBase64Key = false;
+
+    try {
+      const decoded = Buffer.from(key, 'base64');
+      isBase64Key =
+        decoded.length === 32 &&
+        decoded.toString('base64') === key;
+    } catch {
+      isBase64Key = false;
+    }
+
+    if (!isHexKey && !isBase64Key) {
+      throw new Error(
+        'ANGELONE_CREDENTIAL_ENCRYPTION_KEY must encode exactly 32 bytes as 64 hex characters or canonical base64.',
+      );
+    }
+  }
+
+  const angelOneUserConnectionsEnabled = Boolean(
+    angelOneUserConnectionsRequested &&
+    angelOneCredentialEncryptionKey &&
+    angelOneCommercialApprovalConfirmed,
+  );
   const nodeEnv = parseRuntimeEnv(source.NODE_ENV);
   const port = parsePositiveInt(source.PORT, 3000, 1, 65535);
   const appUrl = normalizeOptionalSecret(source.APP_URL) ?? `http://localhost:${port}`;
@@ -493,7 +553,7 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
       activeProviderId:
         source.MARKET_DATA_PROVIDER?.trim() ||
         source.MARKET_DATA_ACTIVE_PROVIDER?.trim() ||
-        'mock-deterministic',
+        (nodeEnv === 'production' ? 'unconfigured' : 'mock-deterministic'),
       allowedModes: parseAllowedModes(source.MARKET_DATA_ALLOWED_MODES),
       explicitFeedMode: (explicitFeedModeRaw as DataFeedMode | null) ?? null,
       cacheTtlSeconds: parsePositiveInt(
@@ -530,6 +590,14 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
         upstoxAccessToken,
         twelveDataApiKey,
       },
+        },
+        angelOne: {
+      credentialEncryptionKey: angelOneCredentialEncryptionKey,
+      userConnectionsEnabled: angelOneUserConnectionsEnabled,
+      commercialApprovalConfirmed: angelOneCommercialApprovalConfirmed,
+      clientLocalIp: angelOneClientLocalIp,
+      clientPublicIp: angelOneClientPublicIp,
+      macAddress: angelOneMacAddress,
     },
     rateLimit: {
       windowMs: parsePositiveInt(source.RATE_LIMIT_WINDOW_MS, 60_000, 1000, 3_600_000),
@@ -705,6 +773,18 @@ export function getSafeConfigSummary(config: AppEnvConfig) {
       rateLimitPerMinute: config.marketData.rateLimitPerMinute,
       brokerAdaptersConfigured: config.marketData.credentialsConfigured,
     },
+        angelOne: {
+      configured: Boolean(config.angelOne.credentialEncryptionKey),
+      userConnectionsEnabled: config.angelOne.userConnectionsEnabled,
+      commercialApprovalConfirmed:
+        config.angelOne.commercialApprovalConfirmed,
+      networkIdentityConfigured: Boolean(
+        config.angelOne.clientLocalIp &&
+        config.angelOne.clientPublicIp &&
+        config.angelOne.macAddress,
+      ),
+      privatePerUserConnections: true,
+    },
     riskEngine: {
       volLowMaxPct: config.risk.volLowMaxPct,
       volModerateMaxPct: config.risk.volModerateMaxPct,
@@ -768,9 +848,23 @@ export function validateProductionConfig(config: AppEnvConfig): ProductionConfig
   if (config.corsAllowedOrigins.some((o) => o === '*' || o.includes('*'))) {
     errors.push('CORS_ALLOWED_ORIGINS must not contain wildcard (*) entries in production.');
   }
-  if (config.marketData.allowMockEndpoints || config.marketData.activeProviderId === 'mock-deterministic') {
-    errors.push('Mock market data provider cannot be enabled on production endpoints (MARKET_DATA_ALLOW_MOCK_ENDPOINTS must be false).');
-  }
+  if (
+  config.marketData.allowMockEndpoints ||
+  config.marketData.activeProviderId === 'mock-deterministic'
+) {
+  errors.push(
+    'Mock market data provider cannot be enabled on production endpoints (MARKET_DATA_ALLOW_MOCK_ENDPOINTS must be false).',
+  );
+}
+
+if (
+  config.marketData.activeProviderId === 'unconfigured' ||
+  !config.compliance.marketDataLicenseVerified
+) {
+  errors.push(
+    'A configured market data provider with verified commercial redistribution licensing is required for production.',
+  );
+}
   if (config.subscription.paymentGatewayProvider !== 'unconfigured' && !config.subscription.paymentGatewayConfigured) {
     errors.push(`PAYMENT_PROVIDER="${config.subscription.paymentGatewayProvider}" is selected, but its API keys/webhook secret are incomplete.`);
   }
@@ -804,3 +898,4 @@ export function assertProductionStartupConfig(config: AppEnvConfig): void {
     throw new Error(`Invalid production configuration:\n- ${result.errors.join('\n- ')}`);
   }
 }
+

@@ -978,3 +978,87 @@ export const privacyConsents = pgTable(
     index('privacy_consents_user_idx').on(table.userId),
   ],
 );
+
+
+
+// Phase 14: Private per-user Angel One SmartAPI credentials.
+// Only encrypted API key and client code are stored.
+// PIN, TOTP, JWT, refresh token and feed token are never persisted.
+
+export const angelOneConnections = pgTable(
+  'angel_one_connections',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+
+    apiKeyCiphertext: text('api_key_ciphertext').notNull(),
+    clientCodeCiphertext: text('client_code_ciphertext').notNull(),
+
+    encryptionVersion: varchar('encryption_version', {
+      length: 32,
+    })
+      .notNull()
+      .default('v1'),
+
+    connectionStatus: varchar('connection_status', {
+      length: 32,
+    }).notNull(),
+
+    consentVersion: varchar('consent_version', {
+      length: 32,
+    }).notNull(),
+
+    consentGrantedAt: timestamp('consent_granted_at', {
+      withTimezone: true,
+    }).notNull(),
+
+    consentRevokedAt: timestamp('consent_revoked_at', {
+      withTimezone: true,
+    }),
+
+    connectedAt: timestamp('connected_at', {
+      withTimezone: true,
+    }),
+
+    lastConnectedAt: timestamp('last_connected_at', {
+      withTimezone: true,
+    }),
+
+    lastErrorCode: varchar('last_error_code', {
+      length: 80,
+    }),
+
+    createdAt: timestamp('created_at', {
+      withTimezone: true,
+    })
+      .defaultNow()
+      .notNull(),
+
+    updatedAt: timestamp('updated_at', {
+      withTimezone: true,
+    })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex('angel_one_connections_user_unique_idx').on(
+      table.userId,
+    ),
+
+    index('angel_one_connections_status_idx').on(
+      table.connectionStatus,
+    ),
+
+    index('angel_one_connections_user_idx').on(
+      table.userId,
+    ),
+
+    check(
+      'angel_one_connections_status_check',
+      sql`${table.connectionStatus} IN ('DISCONNECTED', 'PENDING', 'CONNECTED', 'REAUTH_REQUIRED', 'ERROR')`,
+    ),
+  ],
+);

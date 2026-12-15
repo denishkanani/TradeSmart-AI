@@ -3,6 +3,7 @@
  * Enforces input validation, provenance integrity, caching, optional tier depth gating, and honest unavailable states.
  */
 
+import type { ComplianceService } from '../services/compliance/compliance.service';
 import { Router, type RequestHandler } from 'express';
 import type { AuthService } from '../auth/auth.service';
 import type { AppEnvConfig } from '../config/env';
@@ -22,17 +23,38 @@ export function createMarketDataRouter(
   marketDataService: MarketDataService,
   authService?: AuthService,
   options: {
-    publicMarketLimiter?: RequestHandler;
-    historicalMarketLimiter?: RequestHandler;
-  } = {},
+  publicMarketLimiter?: RequestHandler;
+  historicalMarketLimiter?: RequestHandler;
+  complianceService?: ComplianceService;
+} = {},
 ): Router {
   const router = Router();
   const entitlements = new EntitlementService(env);
   const publicLimiter: RequestHandler = options.publicMarketLimiter ?? ((_req, _res, next) => next());
   const historicalLimiter: RequestHandler =
     options.historicalMarketLimiter ?? ((_req, _res, next) => next());
+    const commercialMarketDataGate: RequestHandler = (_req, _res, next) => {
+    try {
+      if (!options.complianceService) {
+        if (env.compliance.gateEnabled) {
+          throw new HttpApiError(
+            503,
+            'COMPLIANCE_SERVICE_UNAVAILABLE',
+            'Market data compliance verification is unavailable.',
+          );
+        }
 
-  router.get('/market/overview', publicLimiter, async (req, res, next) => {
+        return next();
+      }
+
+      options.complianceService.assertFeatureGateAllowed('COMMERCIAL_MARKET_DATA');
+      return next();
+    } catch (error) {
+      return next(error);
+    }
+  };
+
+  router.get('/market/overview', publicLimiter, commercialMarketDataGate, async (req, res, next) => {
     try {
       const bypassCache = req.query.refresh === 'true';
       const overview = await marketDataService.getMarketOverview({ bypassCache });
@@ -47,7 +69,7 @@ export function createMarketDataRouter(
     res.status(200).json(createSuccessResponse(status));
   });
 
-  router.get('/market/indices', async (req, res, next) => {
+  router.get('/market/indices', commercialMarketDataGate, async (req, res, next) => {
     try {
       const bypassCache = req.query.refresh === 'true';
       const indices = await marketDataService.getIndices({ bypassCache });
@@ -62,7 +84,7 @@ export function createMarketDataRouter(
     }
   });
 
-  router.get('/market/quotes', async (req, res, next) => {
+  router.get('/market/quotes', commercialMarketDataGate, async (req, res, next) => {
     try {
       const { requests } = validateBatchSymbolsQuery(req.query.symbols);
       const bypassCache = req.query.refresh === 'true';
@@ -73,7 +95,7 @@ export function createMarketDataRouter(
     }
   });
 
-  router.get('/market/quotes/:exchange/:symbol', async (req, res, next) => {
+  router.get('/market/quotes/:exchange/:symbol', commercialMarketDataGate, async (req, res, next) => {
     try {
       const { exchange, symbol } = validateQuoteQuery({
         exchange: req.params.exchange,
@@ -87,7 +109,7 @@ export function createMarketDataRouter(
     }
   });
 
-  router.get('/market/history/:exchange/:symbol', historicalLimiter, async (req, res, next) => {
+  router.get('/market/history/:exchange/:symbol', historicalLimiter, commercialMarketDataGate, async (req, res, next) => {
     try {
       const params = validateHistoricalQuery({
         exchange: req.params.exchange,
@@ -147,7 +169,7 @@ export function createMarketDataRouter(
     }
   });
 
-  router.get('/instruments', async (req, res, next) => {
+  router.get('/instruments', commercialMarketDataGate, async (req, res, next) => {
     try {
       const query = validateInstrumentSearchQuery({
         q: req.query.q,
@@ -166,7 +188,7 @@ export function createMarketDataRouter(
     }
   });
 
-  router.get('/instruments/search', async (req, res, next) => {
+  router.get('/instruments/search', commercialMarketDataGate, async (req, res, next) => {
     try {
       const query = validateInstrumentSearchQuery({
         q: req.query.q,
@@ -185,7 +207,7 @@ export function createMarketDataRouter(
     }
   });
 
-  router.get('/instruments/:exchange/:symbol', async (req, res, next) => {
+  router.get('/instruments/:exchange/:symbol', commercialMarketDataGate, async (req, res, next) => {
     try {
       const { exchange, symbol } = validateQuoteQuery({
         exchange: req.params.exchange,

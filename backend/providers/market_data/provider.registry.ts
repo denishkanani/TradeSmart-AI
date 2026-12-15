@@ -27,7 +27,9 @@ export class MarketDataProviderRegistry {
   private readonly providers = new Map<string, MarketDataProvider>();
   private readonly allowedModes: Set<DataFeedMode>;
   private readonly allowMockEndpoints: boolean;
+  private readonly marketDataLicenseVerified: boolean;
   private activeProviderId: string;
+  private readonly isTestEnvironment: boolean;
 
   constructor(
     env: AppEnvConfig,
@@ -36,7 +38,10 @@ export class MarketDataProviderRegistry {
   ) {
     this.allowedModes = new Set(env.marketData.allowedModes);
     this.allowMockEndpoints = env.marketData.allowMockEndpoints;
+    this.marketDataLicenseVerified = env.compliance.marketDataLicenseVerified;
     this.activeProviderId = env.marketData.activeProviderId;
+    this.isTestEnvironment = env.nodeEnv === 'test';
+    this.marketDataLicenseVerified = env.compliance.marketDataLicenseVerified;
 
     this.register(new UnconfiguredMarketDataProvider());
     this.register(new MockMarketDataProvider());
@@ -100,11 +105,25 @@ export class MarketDataProviderRegistry {
     if (!provider) return null;
     const caps = provider.getCapabilities();
     if (!caps.isConfigured) return null;
-    if (caps.providerId === UnconfiguredMarketDataProvider.PROVIDER_ID) return null;
-    if (caps.providerId === MockMarketDataProvider.PROVIDER_ID && !this.allowMockEndpoints) {
-      return null;
-    }
-    return provider;
+
+if (caps.providerId === UnconfiguredMarketDataProvider.PROVIDER_ID) {
+  return null;
+}
+
+if (caps.providerId === MockMarketDataProvider.PROVIDER_ID && !this.allowMockEndpoints) {
+  return null;
+}
+
+// Customer-facing commercial market data requires verified licensing.
+if (
+  !this.isTestEnvironment &&
+  caps.providerId !== MockMarketDataProvider.PROVIDER_ID &&
+  (!caps.commercialRedistributionAllowed || !this.marketDataLicenseVerified)
+) {
+  return null;
+}
+
+return provider;
   }
 
   async getAllHealthStatuses(): Promise<ProviderHealthStatus[]> {

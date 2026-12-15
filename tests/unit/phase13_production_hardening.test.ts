@@ -35,6 +35,7 @@ function buildValidProdEnv(overrides: Record<string, string | undefined> = {}) {
     JWT_REFRESH_SECRET: 'prod_jwt_refresh_secret_minimum_32_characters_02',
     MARKET_DATA_PROVIDER: 'twelvedata',
     MARKET_DATA_ALLOW_MOCK_ENDPOINTS: 'false',
+    MARKET_DATA_LICENSE_VERIFIED: 'true',
     PAYMENT_PROVIDER: 'unconfigured',
     COMPLIANCE_GATE_ENABLED: 'true',
     GRIEVANCE_OFFICER_NAME: 'Aarav Mehta',
@@ -151,26 +152,82 @@ test('Phase 13: SSRF guards block metadata, private IPs, embedded creds, and non
 });
 
 test('Phase 13: log sanitizers redact secrets and production refresh cookies enforce Secure flag', () => {
+  // URL query parameter redaction
   const sanitizedPath = sanitizeUrlPathForLogs(
     '/api/v1/market/quote?symbol=RELIANCE&token=secret_jwt_123&api_key=abc999&exchange=NSE',
   );
+
   assert.ok(!sanitizedPath.includes('secret_jwt_123'));
   assert.ok(!sanitizedPath.includes('abc999'));
   assert.ok(sanitizedPath.includes('symbol=RELIANCE'));
   assert.ok(sanitizedPath.includes('token=%5BREDACTED%5D'));
 
+  // Angel One credential query parameter redaction
+  const angelOnePath = sanitizeUrlPathForLogs(
+    '/api/v1/users/me/angelone?clientCode=CLIENT123&pin=1234&totp=654321&feedToken=FEED_SECRET&jwt=JWT_SECRET',
+  );
+
+  for (const secret of [
+    'CLIENT123',
+    '1234',
+    '654321',
+    'FEED_SECRET',
+    'JWT_SECRET',
+  ]) {
+    assert.ok(
+      !angelOnePath.includes(secret),
+      `Sensitive URL value leaked: ${secret}`,
+    );
+  }
+
+  assert.ok(angelOnePath.includes('%5BREDACTED%5D'));
+
+  // Log message redaction
   const sanitizedMsg = sanitizeLogMessage(
     'Failed connecting postgresql://admin:super_secret_pw@db:5432/prod Bearer eyJhbGciOi.payload.sig api_key=my_secret_key',
   );
+
   assert.ok(!sanitizedMsg.includes('super_secret_pw'));
   assert.ok(!sanitizedMsg.includes('eyJhbGciOi'));
   assert.ok(!sanitizedMsg.includes('my_secret_key'));
 
+  // Angel One credential log redaction
+  const angelOneLog = sanitizeLogMessage(
+    'apiKey=ANGEL_API_SECRET clientCode=CLIENT_SECRET pin=123456 totp=654321 feedToken=FEED_SECRET jwt=JWT_SECRET password=PASSWORD_SECRET',
+  );
+
+  for (const secret of [
+    'ANGEL_API_SECRET',
+    'CLIENT_SECRET',
+    '123456',
+    '654321',
+    'FEED_SECRET',
+    'JWT_SECRET',
+    'PASSWORD_SECRET',
+  ]) {
+    assert.ok(
+      !angelOneLog.includes(secret),
+      `Sensitive log value leaked: ${secret}`,
+    );
+  }
+
+  // JSON-style quoted values
+  const jsonLog = sanitizeLogMessage(
+    '{"clientCode":"CLIENT_JSON_SECRET","apiKey":"API_JSON_SECRET","feedToken":"FEED_JSON_SECRET"}',
+  );
+
+  assert.ok(!jsonLog.includes('CLIENT_JSON_SECRET'));
+  assert.ok(!jsonLog.includes('API_JSON_SECRET'));
+  assert.ok(!jsonLog.includes('FEED_JSON_SECRET'));
+
+  // Production cookie security
   const prodEnv = buildValidProdEnv();
+
   const prodCookie = buildRefreshCookieOptions(
     { headers: { host: 'app.tradesmart.example.in' }, secure: false },
     prodEnv,
   );
+
   assert.equal(prodCookie.httpOnly, true);
   assert.equal(prodCookie.secure, true);
   assert.equal(prodCookie.sameSite, 'none');

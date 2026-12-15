@@ -3,6 +3,7 @@
  * Applies drizzle/*.sql migrations inside transactions and records version history in `schema_migrations`.
  */
 
+import { fileURLToPath } from 'node:url';
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -138,7 +139,10 @@ export async function runMigrations(): Promise<{ applied: string[]; skipped: str
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (
+  process.argv[1] &&
+  path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1])
+) {
   if (process.argv.includes('--verify-only')) {
     const report = verifyMigrationSqlIntegrity();
     console.info('Migration SQL integrity report:', JSON.stringify(report, null, 2));

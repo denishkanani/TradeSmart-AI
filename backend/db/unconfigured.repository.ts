@@ -50,6 +50,9 @@ export class UnconfiguredRepository implements PersistenceRepository {
   async createRefreshSession(): Promise<never> {
     failUnconfigured();
   }
+  async findRefreshSessionById(): Promise<never> {
+    failUnconfigured();
+  }
   async findRefreshSessionByTokenHash(): Promise<never> {
     failUnconfigured();
   }
@@ -420,6 +423,24 @@ export class UnconfiguredRepository implements PersistenceRepository {
     failUnconfigured();
   }
   async listAllUserSubscriptions(): Promise<never> {
+    failUnconfigured();
+  }
+
+    // Phase 14: Per-user private Angel One SmartAPI connections.
+
+  async getAngelOneConnectionByUserId(): Promise<never> {
+    failUnconfigured();
+  }
+
+  async upsertAngelOneConnection(): Promise<never> {
+    failUnconfigured();
+  }
+
+  async updateAngelOneConnection(): Promise<never> {
+    failUnconfigured();
+  }
+
+  async deleteAngelOneConnectionByUserId(): Promise<never> {
     failUnconfigured();
   }
   async deleteUserAccountData(): Promise<never> {

@@ -5,6 +5,7 @@
  *   npm run validate:prod -- --ci  -> Validates migration SQL integrity, git secret hygiene, and prod validation rules
  */
 
+import 'dotenv/config';
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';

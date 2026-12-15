@@ -2,6 +2,7 @@
  * @fileoverview Versioned API v1 router registry.
  */
 
+import { createAngelOneRouter } from './angelone.routes';
 import { Router, type RequestHandler } from 'express';
 import type { AuthService } from '../auth/auth.service';
 import type { AppEnvConfig } from '../config/env';
@@ -87,7 +88,8 @@ export function createApiV1Router(
     createMarketDataRouter(env, deps.marketDataService, deps.authService, {
       publicMarketLimiter: deps.policyLimiters?.publicMarketData,
       historicalMarketLimiter: deps.policyLimiters?.historicalMarketData,
-    }),
+      complianceService: deps.complianceService,
+}),
   );
   router.use(
     '/',
@@ -115,6 +117,18 @@ export function createApiV1Router(
       env,
     }),
   );
+  router.use(
+  '/',
+  createAngelOneRouter(
+    env,
+    deps.authService,
+    deps.repository,
+    {
+      distributedCache: deps.distributedCache,
+      rateLimitTelemetry: deps.rateLimitTelemetry,
+    },
+  ),
+);
   router.use(
     '/',
     createWatchlistRouter(

@@ -6,3 +6,15 @@ coverage/
 *.log
 .env*
 !.env.example
+.env
+.env.*
+*.pem
+*.p12
+*.pfx
+secrets/
+credentials/
+playwright-report/
+test-results/
+.vite/
+.turbo/
+*.tsbuildinfo

@@ -64,10 +64,13 @@ import type {
 import type { DrizzlePgDb } from './client';
 import {
   RepositoryError,
+  type AngelOneConnectionRecord,
+  type AngelOneConnectionStatus,
   type PersistenceRepository,
   type WatchlistWithItems,
 } from './repository.types';
 import {
+  angelOneConnections,
   aiMarketSummaries,
   aiResearchHistory,
   aiUsageLogs,
@@ -497,14 +500,26 @@ export class PostgresRepository implements PersistenceRepository {
     }
   }
 
-  async findRefreshSessionByTokenHash(tokenHash: string): Promise<RefreshSessionEntity | null> {
-    const [row] = await this.db
-      .select()
-      .from(refreshSessions)
-      .where(eq(refreshSessions.tokenHash, tokenHash))
-      .limit(1);
-    return row ? this.mapRefreshSession(row) : null;
-  }
+  async findRefreshSessionById(sessionId: string): Promise<RefreshSessionEntity | null> {
+  const [row] = await this.db
+    .select()
+    .from(refreshSessions)
+    .where(eq(refreshSessions.id, sessionId))
+    .limit(1);
+
+  return row ? this.mapRefreshSession(row) : null;
+}
+
+
+ async findRefreshSessionByTokenHash(tokenHash: string): Promise<RefreshSessionEntity | null> {
+  const [row] = await this.db
+    .select()
+    .from(refreshSessions)
+    .where(eq(refreshSessions.tokenHash, tokenHash))
+    .limit(1);
+
+  return row ? this.mapRefreshSession(row) : null;
+}
 
   async listUserRefreshSessions(userId: string): Promise<RefreshSessionEntity[]> {
     const rows = await this.db
@@ -3635,6 +3650,147 @@ export class PostgresRepository implements PersistenceRepository {
       .orderBy(desc(userSubscriptions.updatedAt))
       .limit(safeLimit);
     return rows.map((r) => this.mapSubscription(r));
+  }
+
+    // Phase 14: Per-user private Angel One SmartAPI connections.
+
+  private mapAngelOneConnection(
+    row: typeof angelOneConnections.$inferSelect,
+  ): AngelOneConnectionRecord {
+    return {
+      id: row.id,
+      userId: row.userId,
+      apiKeyCiphertext: row.apiKeyCiphertext,
+      clientCodeCiphertext: row.clientCodeCiphertext,
+      encryptionVersion: row.encryptionVersion,
+      connectionStatus: row.connectionStatus as AngelOneConnectionStatus,
+      consentVersion: row.consentVersion,
+      consentGrantedAt: toRequiredIso(row.consentGrantedAt),
+      consentRevokedAt: row.consentRevokedAt
+        ? toRequiredIso(row.consentRevokedAt)
+        : null,
+      connectedAt: row.connectedAt ? toRequiredIso(row.connectedAt) : null,
+      lastConnectedAt: row.lastConnectedAt
+        ? toRequiredIso(row.lastConnectedAt)
+        : null,
+      lastErrorCode: row.lastErrorCode,
+      createdAt: toRequiredIso(row.createdAt),
+      updatedAt: toRequiredIso(row.updatedAt),
+    };
+  }
+
+  async getAngelOneConnectionByUserId(
+    userId: string,
+  ): Promise<AngelOneConnectionRecord | null> {
+    const [row] = await this.db
+      .select()
+      .from(angelOneConnections)
+      .where(eq(angelOneConnections.userId, userId))
+      .limit(1);
+
+    return row ? this.mapAngelOneConnection(row) : null;
+  }
+
+  async upsertAngelOneConnection(input: {
+    userId: string;
+    apiKeyCiphertext: string;
+    clientCodeCiphertext: string;
+    encryptionVersion: string;
+    connectionStatus: AngelOneConnectionStatus;
+    consentVersion: string;
+    consentGrantedAt: string;
+  }): Promise<AngelOneConnectionRecord> {
+    const now = new Date();
+
+    const [row] = await this.db
+      .insert(angelOneConnections)
+      .values({
+        userId: input.userId,
+        apiKeyCiphertext: input.apiKeyCiphertext,
+        clientCodeCiphertext: input.clientCodeCiphertext,
+        encryptionVersion: input.encryptionVersion,
+        connectionStatus: input.connectionStatus,
+        consentVersion: input.consentVersion,
+        consentGrantedAt: new Date(input.consentGrantedAt),
+        consentRevokedAt: null,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: angelOneConnections.userId,
+        set: {
+          apiKeyCiphertext: input.apiKeyCiphertext,
+          clientCodeCiphertext: input.clientCodeCiphertext,
+          encryptionVersion: input.encryptionVersion,
+          connectionStatus: input.connectionStatus,
+          consentVersion: input.consentVersion,
+          consentGrantedAt: new Date(input.consentGrantedAt),
+          consentRevokedAt: null,
+          updatedAt: now,
+        },
+      })
+      .returning();
+
+    return this.mapAngelOneConnection(row);
+  }
+
+  async updateAngelOneConnection(
+    userId: string,
+    patch: Partial<{
+      connectionStatus: AngelOneConnectionStatus;
+      consentRevokedAt: string | null;
+      connectedAt: string | null;
+      lastConnectedAt: string | null;
+      lastErrorCode: string | null;
+    }>,
+  ): Promise<AngelOneConnectionRecord | null> {
+    const updateValues: Partial<typeof angelOneConnections.$inferInsert> = {
+      updatedAt: new Date(),
+    };
+
+    if (patch.connectionStatus !== undefined) {
+      updateValues.connectionStatus = patch.connectionStatus;
+    }
+
+    if (patch.consentRevokedAt !== undefined) {
+      updateValues.consentRevokedAt = patch.consentRevokedAt
+        ? new Date(patch.consentRevokedAt)
+        : null;
+    }
+
+    if (patch.connectedAt !== undefined) {
+      updateValues.connectedAt = patch.connectedAt
+        ? new Date(patch.connectedAt)
+        : null;
+    }
+
+    if (patch.lastConnectedAt !== undefined) {
+      updateValues.lastConnectedAt = patch.lastConnectedAt
+        ? new Date(patch.lastConnectedAt)
+        : null;
+    }
+
+    if (patch.lastErrorCode !== undefined) {
+      updateValues.lastErrorCode = patch.lastErrorCode;
+    }
+
+    const [row] = await this.db
+      .update(angelOneConnections)
+      .set(updateValues)
+      .where(eq(angelOneConnections.userId, userId))
+      .returning();
+
+    return row ? this.mapAngelOneConnection(row) : null;
+  }
+
+  async deleteAngelOneConnectionByUserId(
+    userId: string,
+  ): Promise<boolean> {
+    const [deleted] = await this.db
+      .delete(angelOneConnections)
+      .where(eq(angelOneConnections.userId, userId))
+      .returning({ id: angelOneConnections.id });
+
+    return Boolean(deleted);
   }
 
   async deleteUserAccountData(userId: string): Promise<boolean> {

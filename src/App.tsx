@@ -94,10 +94,10 @@ interface ScreenerQueryParams {
 }
 
 function resolveRouteFromHash(): AppRoute {
-  if (typeof window === 'undefined') return 'landing';
+  if (typeof window === 'undefined') return 'login';
   const rawHash = window.location.hash.replace(/^#\/?/, '');
   const raw = rawHash.split('?')[0] ?? '';
-  if (!raw || raw === 'landing') return 'landing';
+  if (!raw || raw === 'landing') return 'login';
   if (raw === 'design-system') return 'design-system';
   if (raw === 'account-security') return 'account-security';
   if (
@@ -110,7 +110,7 @@ function resolveRouteFromHash(): AppRoute {
   }
   if (raw === 'daily-reports') return 'market-reports';
   if (raw === 'admin-monitoring') return 'admin-monitoring';
-  return NAVIGATION_ITEMS.some((item) => item.id === raw) ? (raw as NavRouteId) : 'landing';
+  return NAVIGATION_ITEMS.some((item) => item.id === raw) ? (raw as NavRouteId) : 'login';
 }
 
 function resolveChartQueryFromHash(): ChartQueryParams {
@@ -156,7 +156,7 @@ function resolveScreenerQueryFromHash(): ScreenerQueryParams {
 }
 
 function TradeSmartRouter() {
-  const { resolveEffectiveTier } = useAuth();
+  const { resolveEffectiveTier, initializing, isAuthenticated } = useAuth();
   const [activeRoute, setActiveRoute] = useState<AppRoute>(resolveRouteFromHash);
   const [chartTarget, setChartTarget] = useState<ChartQueryParams>(resolveChartQueryFromHash);
   const [screenerTarget, setScreenerTarget] = useState<ScreenerQueryParams>(
@@ -174,6 +174,36 @@ function TradeSmartRouter() {
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
+
+  // Global route protection: private workspace routes require authentication.
+  useEffect(() => {
+    if (initializing) return;
+
+    const authRoutes: AppRoute[] = [
+      'login',
+      'register',
+      'forgot-password',
+      'reset-password',
+    ];
+
+    const isAuthRoute = authRoutes.includes(activeRoute);
+    const isPublicDisclosureRoute = activeRoute === 'legal-trust';
+
+    if (!isAuthenticated && !isAuthRoute && !isPublicDisclosureRoute) {
+      setActiveRoute('login');
+      if (window.location.hash !== '#/login') {
+        window.location.hash = '#/login';
+      }
+      return;
+    }
+
+    if (isAuthenticated && (activeRoute === 'login' || activeRoute === 'register')) {
+      setActiveRoute('overview');
+      if (window.location.hash !== '#/overview') {
+        window.location.hash = '#/overview';
+      }
+    }
+  }, [initializing, isAuthenticated, activeRoute]);
 
   const navigateTo = (route: AppRoute) => {
     setActiveRoute(route);
@@ -209,6 +239,38 @@ function TradeSmartRouter() {
     }
     navigateTo(targetRoute);
   };
+
+  if (initializing) {
+    return <RouteLoadingFallback />;
+  }
+
+  const publicAuthRoutes: AppRoute[] = [
+    'login',
+    'register',
+    'forgot-password',
+    'reset-password',
+  ];
+
+  const requiresAuthentication =
+    !publicAuthRoutes.includes(activeRoute) && activeRoute !== 'legal-trust';
+
+  if (!isAuthenticated && requiresAuthentication) {
+    return (
+      <ErrorBoundary fallbackTitle="Authentication view error">
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <AuthPages
+            mode="login"
+            onNavigateAuth={(mode) => navigateTo(mode)}
+            onNavigateApp={(route) => navigateTo(route)}
+          />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  }
+
+  if (isAuthenticated && (activeRoute === 'login' || activeRoute === 'register')) {
+    return <RouteLoadingFallback />;
+  }
 
   if (activeRoute === 'landing') {
     return (

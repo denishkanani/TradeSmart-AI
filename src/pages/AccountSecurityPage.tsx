@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  KeyRound,
+  Link2,
+  Unlink,
   AlertTriangle,
   CheckCircle2,
   Database,
@@ -21,6 +24,10 @@ import {
   revokeUserSession,
   updatePrivacyConsentsApi,
   updateUserProfile,
+  deleteAngelOneCredentials,
+  fetchAngelOneConnectionStatus,
+  saveAngelOneCredentials,
+  AngelOneConnectionStatusDto,
 } from '../services/apiClient';
 import type { PrivacyConsentCatalogItemDto, SessionSummaryDto } from '../types/foundation';
 import {
@@ -32,7 +39,9 @@ import {
   ResponsiveContainer,
   SecondaryButton,
   TextInput,
+  
   TierBadge,
+  
 } from '../components/ui';
 
 export interface AccountSecurityPageProps {
@@ -63,10 +72,39 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+    const [angelOneStatus, setAngelOneStatus] =
+    useState<AngelOneConnectionStatusDto | null>(null);
+  const [angelOneAvailable, setAngelOneAvailable] = useState(false);
+  const [angelOneLoading, setAngelOneLoading] = useState(false);
+  const [angelOneSaving, setAngelOneSaving] = useState(false);
+  const [angelOneDeleting, setAngelOneDeleting] = useState(false);
+  const [angelOneApiKey, setAngelOneApiKey] = useState('');
+  const [angelOneClientCode, setAngelOneClientCode] = useState('');
+  const [angelOneConsent, setAngelOneConsent] = useState(false);
 
   useEffect(() => {
     if (user?.fullName) setFullName(user.fullName);
   }, [user?.fullName]);
+
+    const loadAngelOneStatus = useCallback(async () => {
+    if (!isAuthenticated) return;
+
+    setAngelOneLoading(true);
+
+    try {
+      const result = await executeWithAuth((token) =>
+        fetchAngelOneConnectionStatus(token),
+      );
+
+      setAngelOneStatus(result.connection);
+      setAngelOneAvailable(result.connectionAvailable);
+    } catch (error) {
+      setAngelOneStatus(null);
+      setAngelOneAvailable(false);
+    } finally {
+      setAngelOneLoading(false);
+    }
+  }, [executeWithAuth, isAuthenticated]);
 
   const loadAccountSecurityData = useCallback(async () => {
     if (!isAuthenticated) return;
@@ -88,6 +126,88 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
   useEffect(() => {
     void loadAccountSecurityData();
   }, [loadAccountSecurityData]);
+
+    useEffect(() => {
+    void loadAngelOneStatus();
+  }, [loadAngelOneStatus]);
+
+    const handleSaveAngelOne = async (e: React.FormEvent) => {
+    e.preventDefault();
+
+    if (!angelOneAvailable) {
+      setErrorMessage('Angel One connections are not enabled by the server.');
+      return;
+    }
+
+    if (!angelOneConsent) {
+      setErrorMessage('Please accept the Angel One credential consent.');
+      return;
+    }
+
+    setErrorMessage(null);
+    setStatusNotice(null);
+    setAngelOneSaving(true);
+
+    try {
+      const result = await executeWithAuth((token) =>
+        saveAngelOneCredentials(token, {
+          apiKey: angelOneApiKey.trim(),
+          clientCode: angelOneClientCode.trim(),
+          consentAccepted: true,
+        }),
+      );
+
+      setAngelOneStatus(result.connection);
+      setAngelOneApiKey('');
+      setAngelOneClientCode('');
+      setAngelOneConsent(false);
+
+      setStatusNotice(
+        'Angel One credentials saved securely. Broker connection has not been established.',
+      );
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error ? error.message : 'Unable to save Angel One credentials.',
+      );
+    } finally {
+      setAngelOneSaving(false);
+    }
+  };
+
+  const handleDeleteAngelOne = async () => {
+    if (!window.confirm('Delete your saved Angel One credentials?')) return;
+
+    setErrorMessage(null);
+    setStatusNotice(null);
+    setAngelOneDeleting(true);
+
+    try {
+      await executeWithAuth((token) => deleteAngelOneCredentials(token));
+
+      setAngelOneStatus({
+        configured: false,
+        status: 'DISCONNECTED',
+        consentVersion: null,
+        consentGrantedAt: null,
+        connectedAt: null,
+        lastConnectedAt: null,
+        lastErrorCode: null,
+        createdAt: null,
+        updatedAt: null,
+      });
+
+      setAngelOneApiKey('');
+      setAngelOneClientCode('');
+      setAngelOneConsent(false);
+      setStatusNotice('Saved Angel One credentials deleted.');
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error ? error.message : 'Unable to delete Angel One credentials.',
+      );
+    } finally {
+      setAngelOneDeleting(false);
+    }
+  };
 
   const handleProfileSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -349,6 +469,148 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
               )}
             </GlassCard>
           </div>
+
+                    {/* Angel One Private Credential Management */}
+          <GlassCard padding="md" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-2">
+                  <KeyRound className="h-5 w-5 text-amber-300" />
+                </div>
+                <div>
+                  <h2 className="text-base font-semibold text-white">
+                    Angel One Account
+                  </h2>
+                  <p className="text-xs text-[var(--ts-text-muted)]">
+                    Secure, user-owned credential management
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void loadAngelOneStatus()}
+                disabled={angelOneLoading}
+                className="rounded-lg border border-[var(--ts-border-subtle)] px-3 py-2 text-xs text-white hover:bg-white/5 disabled:opacity-50"
+              >
+                {angelOneLoading ? 'Refreshing...' : 'Refresh Status'}
+              </button>
+            </div>
+
+            <div className="rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-[var(--ts-text-muted)]">
+                  Credential status
+                </span>
+
+                <span
+                  className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${
+                    angelOneStatus?.status === 'CONNECTED'
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                      : angelOneStatus?.status === 'PENDING'
+                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                        : 'border-[var(--ts-border-subtle)] text-[var(--ts-text-muted)]'
+                  }`}
+                >
+                  {angelOneLoading
+                    ? 'Checking...'
+                    : angelOneStatus?.status ?? 'Status unavailable'}
+                </span>
+              </div>
+
+              <p className="mt-2 text-xs text-[var(--ts-text-secondary)]">
+                {angelOneStatus?.configured
+                  ? 'Encrypted credentials are stored for your account. This does not mean a broker session is connected.'
+                  : 'No Angel One credentials are currently stored.'}
+              </p>
+            </div>
+
+            {!angelOneAvailable && (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <p>
+                  Angel One credential management is currently disabled.
+                  Written commercial approval and server-side security
+                  configuration are required before credentials can be saved.
+                </p>
+              </div>
+            )}
+
+            {angelOneAvailable && (
+              <form onSubmit={handleSaveAngelOne} className="space-y-3">
+                <TextInput
+                  label="Angel One API Key"
+                  value={angelOneApiKey}
+                  onChange={(e) => setAngelOneApiKey(e.target.value)}
+                  placeholder="Enter your API key"
+                  required
+                  autoComplete="off"
+                />
+
+                <TextInput
+                  label="Angel One Client Code"
+                  value={angelOneClientCode}
+                  onChange={(e) => setAngelOneClientCode(e.target.value)}
+                  placeholder="Enter your client code"
+                  required
+                  autoComplete="off"
+                />
+
+                <label className="flex items-start gap-2 text-xs text-[var(--ts-text-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={angelOneConsent}
+                    onChange={(e) => setAngelOneConsent(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    I authorize TradeSmart AI to securely store my encrypted
+                    Angel One API key and client code for my account. I
+                    understand this does not authorize order execution or
+                    establish a broker session.
+                  </span>
+                </label>
+
+                <PrimaryButton
+                  type="submit"
+                  size="sm"
+                  loading={angelOneSaving}
+                  disabled={
+                    !angelOneConsent ||
+                    !angelOneApiKey.trim() ||
+                    !angelOneClientCode.trim()
+                  }
+                  leftIcon={<Link2 className="h-4 w-4" />}
+                >
+                  Save Encrypted Credentials
+                </PrimaryButton>
+              </form>
+            )}
+
+            {angelOneStatus?.configured && (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ts-border-subtle)] pt-3">
+                <p className="text-xs text-[var(--ts-text-muted)]">
+                  Your API key and client code are never returned to this page.
+                </p>
+
+                <SecondaryButton
+                  size="sm"
+                  loading={angelOneDeleting}
+                  onClick={() => void handleDeleteAngelOne()}
+                  leftIcon={<Unlink className="h-3.5 w-3.5" />}
+                >
+                  Delete Credentials
+                </SecondaryButton>
+              </div>
+            )}
+
+            <p className="text-[11px] leading-relaxed text-[var(--ts-text-muted)]">
+              TradeSmart AI is a non-custodial market intelligence platform.
+              This feature does not execute trades, access your funds, or
+              create a broker login session. Never share your PIN, password,
+              TOTP, JWT, or feed token.
+            </p>
+          </GlassCard>
 
           {/* DPDP Privacy Consents, Export & Erasure */}
           <div className="grid gap-6 lg:grid-cols-12">
