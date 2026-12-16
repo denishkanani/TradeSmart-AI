@@ -41,6 +41,17 @@ const INSTRUMENT_MASTER_URL =
 const REQUEST_TIMEOUT_MS = 12_000;
 const INSTRUMENT_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
+// Normalize Angel One instrument-master segments to the API's canonical exchanges.
+const ANGEL_ONE_EXCHANGE_ALIASES: Readonly<Record<string, string>> = {
+  NSE_CM: 'NSE',
+  BSE_CM: 'BSE',
+  NSE_FO: 'NFO',
+  BSE_FO: 'BFO',
+  CDE_FO: 'CDS',
+  CDS_FO: 'CDS',
+  MCX_FO: 'MCX',
+};
+
 export class AngelOneMarketDataService {
   private instrumentCache: AngelOneInstrument[] | null = null;
   private instrumentCacheExpiresAt = 0;
@@ -391,7 +402,11 @@ export class AngelOneMarketDataService {
 
         const token = safeString(item.token, 25);
         const symbol = safeString(item.symbol, 100);
-        const exchange = safeString(item.exch_seg, 10)?.toUpperCase();
+        const rawExchange = safeString(item.exch_seg, 20)?.toUpperCase();
+
+        const exchange = rawExchange
+          ? ANGEL_ONE_EXCHANGE_ALIASES[rawExchange] ?? rawExchange
+          : undefined;
 
         if (
           !token ||
@@ -544,7 +559,7 @@ export class AngelOneMarketDataService {
     for (const item of items) {
       const exchange = item?.exchange;
       const symbol = typeof item?.symbol === 'string'
-        ? item.symbol.trim().toUpperCase()
+        ? item.symbol.trim().toUpperCase().replace(/-EQ$/, '')
         : '';
 
       if (
@@ -570,17 +585,34 @@ export class AngelOneMarketDataService {
         continue;
       }
 
-      const symbol = instrument.symbol.trim().toUpperCase();
-      index.set(`${instrument.exch_seg}:${symbol}`, instrument);
+      // Accept explicitly identified EQ instruments.
+      // If instrumenttype is blank, require the canonical -EQ symbol suffix.
+      // Reject derivatives, indices, and ambiguous non-equity records.
+      const instrumentType = instrument.instrumenttype?.trim().toUpperCase() ?? '';
+      const rawSymbol = instrument.symbol.trim().toUpperCase();
+
+      if (
+        (instrumentType !== '' && instrumentType !== 'EQ') ||
+        (instrumentType === '' && !rawSymbol.endsWith('-EQ'))
+      ) {
+        continue;
+      }
+
+      const baseSymbol = rawSymbol.replace(/-EQ$/, '');
+      const key = `${instrument.exch_seg}:${baseSymbol}`;
+      const existing = index.get(key);
+
+      // Prefer the canonical -EQ cash-equity record when duplicates exist.
+      if (!existing || rawSymbol.endsWith('-EQ')) {
+        index.set(key, instrument);
+      }
     }
 
     const resolved: AngelOneInstrument[] = [];
     const unresolved: string[] = [];
 
     for (const item of normalized.values()) {
-      const exact =
-        index.get(`${item.exchange}:${item.symbol}-EQ`) ??
-        index.get(`${item.exchange}:${item.symbol}`);
+      const exact = index.get(`${item.exchange}:${item.symbol}`);
 
       if (!exact) {
         unresolved.push(`${item.exchange}:${item.symbol}`);
@@ -601,6 +633,11 @@ export class AngelOneMarketDataService {
     this.instrumentCacheExpiresAt = 0;
   }
 }
+
+
+
+
+
 
 
 

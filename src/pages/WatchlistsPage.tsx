@@ -194,7 +194,7 @@ export function WatchlistsPage({
     const controller = new AbortController();
     let active = true;
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-    let subscribedTokenList: Array<{ exchangeType: number; tokens: string[] }> = [];
+    let subscribedTokenList: Array<{ exchangeType: 1 | 3; tokens: string[] }> = [];
     let subscriptionStarted = false;
 
     const startLiveFeed = async () => {
@@ -230,7 +230,7 @@ export function WatchlistsPage({
         setLiveFeedErrorCode(null);
 
         const tokenToWatchlistKey = new Map<string, string>();
-        const exchangeTokens = new Map<number, Set<string>>();
+        const exchangeTokens = new Map<1 | 3, Set<string>>();
 
         // Resolve every watchlist symbol in one authenticated request.
         const bulkResult = await executeWithAuth((token) =>
@@ -257,7 +257,7 @@ export function WatchlistsPage({
 
           if (!exact) continue;
 
-          const exchangeType = item.exchange === 'NSE' ? 1 : 3;
+          const exchangeType: 1 | 3 = item.exchange === 'NSE' ? 1 : 3;
           const watchlistKey = `${item.exchange}:${item.symbol}`;
 
           tokenToWatchlistKey.set(

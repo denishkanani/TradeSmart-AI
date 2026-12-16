@@ -241,6 +241,34 @@ export function MainDashboardPage({
       });
   }, [executeWithAuth, isAuthenticated]);
 
+  // Keep market overview fresh while the dashboard is visible.
+  useEffect(() => {
+    let refreshTimer: ReturnType<typeof setInterval> | null = null;
+
+    const refreshIfVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void loadOverview(true);
+      }
+    };
+
+    const startRefreshTimer = () => {
+      if (refreshTimer !== null) clearInterval(refreshTimer);
+
+      refreshTimer = setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          void loadOverview(true);
+        }
+      }, 60_000);
+    };
+
+    startRefreshTimer();
+    document.addEventListener('visibilitychange', refreshIfVisible);
+
+    return () => {
+      if (refreshTimer !== null) clearInterval(refreshTimer);
+      document.removeEventListener('visibilitychange', refreshIfVisible);
+    };
+  }, [loadOverview]);
   const effectiveSearchQuery = searchInput || globalSearch;
 
   useEffect(() => {

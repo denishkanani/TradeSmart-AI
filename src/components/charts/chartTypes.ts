@@ -159,7 +159,7 @@ export function resolveChartEntitlements(params: {
 
   const tierTimeframes = advancedCharts ? PAID_TIMEFRAMES : FREE_TIMEFRAMES;
   const providerSet =
-    params.providerSupportedIntervals && params.providerSupportedIntervals.length > 0
+    params.providerSupportedIntervals != null
       ? new Set<ChartIntervalDto>(params.providerSupportedIntervals)
       : null;
 
@@ -198,3 +198,4 @@ export function formatIndicatorLabel(ind: IndicatorConfig): string {
       return `BB (${ind.period ?? 20}, ${ind.stdDev ?? 2})`;
   }
 }
+

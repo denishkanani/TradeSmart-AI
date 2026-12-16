@@ -178,7 +178,7 @@ export class NotificationDeliveryService {
       input.userId,
       input.category,
     );
-    if (!initialConsentCheck.allowed) {
+    if (initialConsentCheck.allowed === false) {
       throw new HttpApiError(403, initialConsentCheck.code, initialConsentCheck.reason);
     }
 
@@ -246,7 +246,7 @@ export class NotificationDeliveryService {
     );
     const prefs = await this.repository.getNotificationPreferences(delivery.userId);
     if (!preSendConsent.allowed || !prefs?.whatsappEnabled) {
-      const reason = !preSendConsent.allowed
+      const reason = preSendConsent.allowed === false
         ? preSendConsent.reason
         : 'WhatsApp notifications disabled prior to send.';
       const cancelled =

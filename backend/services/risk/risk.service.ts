@@ -850,7 +850,7 @@ export class RiskAnalysisService {
       maxPct: this.env.risk.scenarioMaxPct,
       maxShocks: plan.limits.maxScenarioShocks,
     });
-    if (!domainCheck.ok) {
+    if (domainCheck.ok === false) {
       const status = domainCheck.code === 'RISK_SCENARIO_QUOTA_EXCEEDED' ? 403 : 400;
       throw new HttpApiError(status, domainCheck.code, domainCheck.message);
     }

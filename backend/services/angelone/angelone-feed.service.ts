@@ -57,6 +57,7 @@ interface ManagedConnection {
   groups: Map<string, AngelOneTokenGroup>;
   subscriptionsReady: boolean;
   pendingWrites: number;
+  lastPongAt: number;
   onWritesDrained?: () => void;
   intentionalClose: boolean;
 }
@@ -73,6 +74,7 @@ interface SavedSubscription {
 const SMARTAPI_STREAM_URL = 'wss://smartapisocket.angelone.in/smart-stream';
 const MAX_SUBSCRIPTIONS = 1000;
 const HEARTBEAT_INTERVAL_MS = 30_000;
+const HEARTBEAT_TIMEOUT_MS = 75_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 const MAX_RECONNECT_ATTEMPTS = 8;
 
@@ -408,6 +410,18 @@ export class AngelOneFeedService extends EventEmitter {
     const heartbeat = setInterval(() => {
       if (socket.readyState !== WebSocket.OPEN) return;
 
+      // A socket can remain OPEN after the upstream feed has stopped
+      // responding. Force the normal close/reconnect lifecycle instead
+      // of leaving the UI with an apparently connected but stale feed.
+      if (Date.now() - managed.lastPongAt > HEARTBEAT_TIMEOUT_MS) {
+        this.emit('feedError', {
+          userId,
+          code: 'ANGELONE_FEED_HEARTBEAT_TIMEOUT',
+        });
+        socket.terminate();
+        return;
+      }
+
       try {
         socket.send('ping', (error?: Error) => {
           if (!error || this.connections.get(userId) !== managed) return;
@@ -449,6 +463,7 @@ export class AngelOneFeedService extends EventEmitter {
       ),
       subscriptionsReady: false,
       pendingWrites: 0,
+      lastPongAt: Date.now(),
       intentionalClose: false,
     };
 
@@ -460,6 +475,7 @@ export class AngelOneFeedService extends EventEmitter {
         return;
       }
 
+      managed.lastPongAt = Date.now();
 
       // Read the latest desired state at OPEN time. Subscriptions may
       // have changed while this socket was still CONNECTING.
@@ -588,14 +604,22 @@ export class AngelOneFeedService extends EventEmitter {
       }
     });
 
+    socket.on('pong', () => {
+      if (this.connections.get(userId) === managed) {
+        managed.lastPongAt = Date.now();
+        this.emit('heartbeat', { userId, receivedAt: managed.lastPongAt });
+      }
+    });
+
     socket.on('message', (data, isBinary) => {
       if (this.connections.get(userId) !== managed) return;
 
       if (!isBinary) {
         const message = data.toString();
 
-        if (message.toLowerCase() === 'pong') {
-          this.emit('heartbeat', { userId, receivedAt: Date.now() });
+        if (message.trim().toLowerCase() === 'pong') {
+          managed.lastPongAt = Date.now();
+          this.emit('heartbeat', { userId, receivedAt: managed.lastPongAt });
         } else {
           this.emit('message', { userId, message });
         }

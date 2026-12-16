@@ -31,6 +31,8 @@ import {
   addWatchlistSymbol,
   ApiHttpError,
   fetchHistoricalCandles,
+  fetchAngelOneHistoricalCandles,
+  resolveAngelOneCashEquityInstruments,
   fetchInstrumentDetail,
   fetchMarketQuote,
   fetchProviderStatusReport,
@@ -91,6 +93,248 @@ import {
 const RECENT_INSTRUMENTS_KEY = 'tradesmart_recent_chart_instruments_v1';
 const MAX_RECENT_INSTRUMENTS = 6;
 const SYMBOL_REGEX = /^[A-Z0-9._&-]{1,24}$/;
+
+type AngelOneHistoryInterval =
+  | 'ONE_MINUTE'
+  | 'FIVE_MINUTE'
+  | 'FIFTEEN_MINUTE'
+  | 'THIRTY_MINUTE'
+  | 'ONE_HOUR'
+  | 'ONE_DAY';
+
+const ANGEL_ONE_CHART_INTERVALS: Partial<
+  Record<ChartIntervalDto, AngelOneHistoryInterval>
+> = {
+  '1m': 'ONE_MINUTE',
+  '5m': 'FIVE_MINUTE',
+  '15m': 'FIFTEEN_MINUTE',
+  '30m': 'THIRTY_MINUTE',
+  '1h': 'ONE_HOUR',
+  '1D': 'ONE_DAY',
+};
+
+function formatAngelOneIstDate(date: Date): string {
+  const ist = new Date(date.getTime() + 330 * 60 * 1000);
+  const pad = (value: number) => String(value).padStart(2, '0');
+
+  return (
+    `${ist.getUTCFullYear()}-${pad(ist.getUTCMonth() + 1)}-${pad(ist.getUTCDate())} ` +
+    `${pad(ist.getUTCHours())}:${pad(ist.getUTCMinutes())}`
+  );
+}
+
+function normalizeAngelOneCandleTimestamp(value: unknown): string | null {
+  if (typeof value !== 'string' || !value.trim()) return null;
+
+  const raw = value.trim();
+  const hasTimezone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(raw);
+  const normalized = hasTimezone
+    ? raw
+    : `${raw.replace(' ', 'T')}+05:30`;
+
+  const parsed = new Date(normalized);
+  return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null;
+}
+
+function extractAngelOneCandleRows(payload: unknown): unknown[] {
+  let current: unknown = payload;
+
+  // SmartAPI normally returns { status, message, data: [[...], ...] }.
+  // The route may wrap that response in its own data envelope.
+  for (let depth = 0; depth < 4; depth += 1) {
+    if (Array.isArray(current)) return current;
+    if (!current || typeof current !== 'object') return [];
+
+    const record = current as Record<string, unknown>;
+    if (Array.isArray(record.data)) return record.data;
+    current = record.data;
+  }
+
+  return [];
+}
+
+function mapAngelOneCandleRows(rows: unknown[]): {
+  candles: HistoricalCandleSeriesDto['candles'];
+  duplicateCountRemoved: number;
+} {
+  const mapped: HistoricalCandleSeriesDto['candles'] = [];
+
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length < 5) continue;
+
+    const timestamp = normalizeAngelOneCandleTimestamp(row[0]);
+    const open = Number(row[1]);
+    const high = Number(row[2]);
+    const low = Number(row[3]);
+    const close = Number(row[4]);
+
+    if (
+      !timestamp ||
+      !Number.isFinite(open) ||
+      !Number.isFinite(high) ||
+      !Number.isFinite(low) ||
+      !Number.isFinite(close) ||
+      open <= 0 ||
+      high <= 0 ||
+      low <= 0 ||
+      close <= 0 ||
+      high < Math.max(open, close) ||
+      low > Math.min(open, close) ||
+      high < low
+    ) {
+      continue;
+    }
+
+    let volume: number | null = null;
+
+    if (row.length > 5 && row[5] !== null && row[5] !== undefined) {
+      const parsedVolume = Number(row[5]);
+
+      if (!Number.isFinite(parsedVolume) || parsedVolume < 0) {
+        continue;
+      }
+
+      volume = Math.trunc(parsedVolume);
+    }
+
+    mapped.push({
+      timestamp,
+      open,
+      high,
+      low,
+      close,
+      volume,
+    });
+  }
+
+  const unique = new Map<string, (typeof mapped)[number]>();
+  for (const candle of mapped) unique.set(candle.timestamp, candle);
+
+  const candles = [...unique.values()].sort(
+    (a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp),
+  );
+
+  return {
+    candles,
+    duplicateCountRemoved: mapped.length - candles.length,
+  };
+}
+
+async function loadAngelOneHistoricalSeries(
+  executeWithAuth: <T>(operation: (token: string) => Promise<T>) => Promise<T>,
+  input: {
+    exchange: ExchangeCode;
+    symbol: string;
+    interval: ChartIntervalDto;
+    limit: number;
+    signal: AbortSignal;
+  },
+): Promise<HistoricalCandleSeriesDto | null> {
+  const angelInterval = ANGEL_ONE_CHART_INTERVALS[input.interval];
+
+  // Angel One's resolver is specifically for NSE/BSE cash equities.
+  // Unsupported chart intervals are deliberately not approximated.
+  if (
+    !angelInterval ||
+    (input.exchange !== 'NSE' && input.exchange !== 'BSE') ||
+    input.signal.aborted
+  ) {
+    return null;
+  }
+
+  const lookbackDays: Record<ChartIntervalDto, number> = {
+    '1m': 10,
+    '5m': 30,
+    '15m': 90,
+    '30m': 120,
+    '1h': 365,
+    '4h': 365,
+    '1D': 1500,
+    '1W': 1500,
+    '1M': 1500,
+  };
+
+  const now = new Date();
+  const from = new Date(now.getTime() - lookbackDays[input.interval] * 86400000);
+
+  const resolved = await executeWithAuth((token) =>
+    resolveAngelOneCashEquityInstruments(
+      token,
+      [{ exchange: input.exchange as 'NSE' | 'BSE', symbol: input.symbol }],
+      input.signal,
+    ),
+  );
+
+  if (input.signal.aborted) return null;
+
+  const instruments = resolved.instruments ?? [];
+  const expectedSymbol = `${input.symbol}-EQ`.toUpperCase();
+
+  const instrument =
+    instruments.find(
+      (item) =>
+        item.exch_seg.toUpperCase() === input.exchange &&
+        item.symbol.toUpperCase() === expectedSymbol,
+    ) ??
+    instruments.find(
+      (item) =>
+        item.exch_seg.toUpperCase() === input.exchange &&
+        item.symbol.toUpperCase() === input.symbol.toUpperCase(),
+    );
+
+  if (!instrument || !/^\d{1,25}$/.test(instrument.token)) return null;
+
+  const history = await executeWithAuth((token) =>
+    fetchAngelOneHistoricalCandles(
+      token,
+      {
+        exchange: input.exchange as 'NSE' | 'BSE',
+        symbolToken: instrument.token,
+        interval: angelInterval,
+        fromDate: formatAngelOneIstDate(from),
+        toDate: formatAngelOneIstDate(now),
+      },
+      input.signal,
+    ),
+  );
+
+  if (input.signal.aborted) return null;
+
+  const mappedHistory = mapAngelOneCandleRows(
+    extractAngelOneCandleRows(history.data),
+  );
+  const candles = mappedHistory.candles.slice(-input.limit);
+
+  if (candles.length === 0) return null;
+
+  const fetchedAt = new Date().toISOString();
+  const lastCandle = candles[candles.length - 1];
+
+  return {
+    exchange: input.exchange,
+    symbol: input.symbol,
+    interval: input.interval,
+    currency: 'INR',
+    candles,
+    isCached: false,
+    duplicateCountRemoved: mappedHistory.duplicateCountRemoved,
+    provenance: {
+      sourceId: 'ANGEL_ONE',
+      sourceName: 'Angel One SmartAPI',
+      feedMode: 'HISTORICAL' as HistoricalCandleSeriesDto['provenance']['feedMode'],
+      isLive: false,
+      isDelayed: false,
+      delayMinutes: null,
+      marketTimestamp: lastCandle.timestamp,
+      sourceTimestamp: lastCandle.timestamp,
+      fetchedAt,
+      receivedAt: fetchedAt,
+      timezone: 'Asia/Kolkata',
+      disclaimer:
+        'Historical candles supplied by the connected Angel One account. Historical data is not a live market feed.',
+    },
+  };
+}
 
 export interface StockChartsPageProps {
   previewTier: SubscriptionTier;
@@ -353,8 +597,61 @@ export function StockChartsPage({
 
     const loadAll = async () => {
       try {
-        const [historyOutcome, quoteOutcome, detailOutcome] = await Promise.allSettled([
-          fetchHistoricalCandles(
+        const historyPromise = (async () => {
+          // Prefer the user's connected Angel One historical source when supported.
+          // If it is unavailable, retain the existing verified market-data provider.
+          if (isAuthenticated) {
+            try {
+              const angelOneSeries = await loadAngelOneHistoricalSeries(
+                executeWithAuth,
+                {
+                  exchange: instrument.exchange,
+                  symbol: instrument.symbol,
+                  interval: timeframe,
+                  limit: tfDef.defaultLimit,
+                  signal: controller.signal,
+                },
+              );
+
+              if (controller.signal.aborted) {
+                throw new DOMException('Request aborted', 'AbortError');
+              }
+
+              if (angelOneSeries) return { series: angelOneSeries };
+            } catch (error) {
+              if (
+                controller.signal.aborted ||
+                (error instanceof Error && error.name === 'AbortError')
+              ) {
+                throw error;
+              }
+
+              // Never bypass a server-enforced subscription restriction
+              // by silently switching to another historical data provider.
+              if (
+                error instanceof ApiHttpError &&
+                (
+                  (
+                    error.status === 403 &&
+                    error.code === 'SUBSCRIPTION_TIER_REQUIRED'
+                  ) ||
+                  (
+                    error.status === 401 &&
+                    error.code === 'ANGELONE_SESSION_REAUTH_REQUIRED'
+                  )
+                )
+              ) {
+                // Subscription restrictions and expired broker sessions
+                // must remain visible; never hide them behind provider fallback.
+                throw error;
+              }
+
+              // Keep the existing verified provider as the fallback
+              // for ordinary Angel One availability/provider failures.
+            }
+          }
+
+          return fetchHistoricalCandles(
             {
               exchange: instrument.exchange,
               symbol: instrument.symbol,
@@ -364,7 +661,11 @@ export function StockChartsPage({
             },
             accessToken,
             controller.signal,
-          ),
+          );
+        })();
+
+        const [historyOutcome, quoteOutcome, detailOutcome] = await Promise.allSettled([
+          historyPromise,
           fetchMarketQuote(instrument.exchange, instrument.symbol, isManualRefresh, controller.signal),
           fetchInstrumentDetail(instrument.exchange, instrument.symbol, controller.signal),
         ]);
@@ -448,7 +749,7 @@ export function StockChartsPage({
 
     void loadAll();
     return () => controller.abort();
-  }, [instrument.exchange, instrument.symbol, timeframe, accessToken, refreshNonce]);
+  }, [instrument.exchange, instrument.symbol, timeframe, accessToken, isAuthenticated, executeWithAuth, refreshNonce]);
 
   const selectInstrument = useCallback(
     (exchange: ExchangeCode, symbol: string, companyName?: string | null) => {
@@ -703,6 +1004,14 @@ export function StockChartsPage({
         title: 'Paid Intelligence Subscription Required (Server-Enforced)',
         detail: chartError.message,
         canUpgrade: true,
+      };
+    }
+    if (chartError.code === 'ANGELONE_SESSION_REAUTH_REQUIRED') {
+      return {
+        title: 'Angel One Session Expired — Reconnect Required',
+        detail:
+          'Your Angel One broker session is no longer valid. Open Account & Security, reconnect your Angel One account, and then refresh the chart. No fallback provider was used for this expired session.',
+        canUpgrade: false,
       };
     }
     if (chartError.code === 'CAPABILITY_NOT_SUPPORTED') {
@@ -1114,30 +1423,44 @@ export function StockChartsPage({
                 >
                   {CHART_TIMEFRAMES.map((tf) => {
                     const active = timeframe === tf.id;
+                    const angelOneCanServe =
+                      isAuthenticated &&
+                      (instrument.exchange === 'NSE' || instrument.exchange === 'BSE') &&
+                      Boolean(ANGEL_ONE_CHART_INTERVALS[tf.id]);
+
                     const supportedByProvider =
-                      !providerConfigured ||
-                      !providerSupportedIntervals ||
-                      providerSupportedIntervals.includes(tf.id);
-                    const paidLocked = tf.serverPaidOnly && !entitlements.isServerVerifiedPaid;
+                      providerConfigured &&
+                      (providerSupportedIntervals?.includes(tf.id) ?? false);
+
+                    const supportedByAnySource =
+                      supportedByProvider || angelOneCanServe;
+
+                    const paidLocked =
+                      tf.serverPaidOnly &&
+                      (!entitlements.isServerVerifiedPaid || !entitlements.advancedChartsEnabled);
 
                     return (
                       <button
                         key={tf.id}
                         type="button"
+                        disabled={paidLocked || !supportedByAnySource}
                         aria-pressed={active}
                         title={
-                          !supportedByProvider
+                          !supportedByAnySource
                             ? `${tf.fullLabel} — Not supported by active provider`
                             : paidLocked
                               ? `${tf.fullLabel} — Paid Intelligence Tier (Server-enforced)`
                               : tf.fullLabel
                         }
-                        onClick={() => setTimeframe(tf.id)}
+                        onClick={() => {
+                          if (paidLocked || !supportedByAnySource) return;
+                          setTimeframe(tf.id);
+                        }}
                         className={[
-                          'inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium ts-tabular whitespace-nowrap shrink-0 transition-colors',
+                          'inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium ts-tabular whitespace-nowrap shrink-0 transition-colors disabled:cursor-not-allowed disabled:opacity-60',
                           active
                             ? 'bg-[var(--ts-color-primary-muted)] text-emerald-300 border border-[var(--ts-border-emerald)]'
-                            : !supportedByProvider
+                            : !supportedByAnySource
                               ? 'text-[var(--ts-text-subtle)] opacity-55 hover:opacity-80'
                               : 'text-[var(--ts-text-muted)] hover:text-white',
                         ].join(' ')}
@@ -1461,3 +1784,11 @@ export function StockChartsPage({
     </div>
   );
 }
+
+
+
+
+
+
+
+

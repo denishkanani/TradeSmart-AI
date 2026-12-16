@@ -9,6 +9,7 @@ import { z } from 'zod';
 
 import type { AuthService } from '../auth/auth.service';
 import type { AppEnvConfig } from '../config/env';
+import { EntitlementService } from '../services/subscription/entitlement.service';
 import type { PersistenceRepository } from '../db/repository.types';
 import {
   createAuthGuard,
@@ -88,6 +89,7 @@ export function createAngelOneRouter(
   const sessionService = new AngelOneSessionService(env);
   const feedService = new AngelOneFeedService();
   const marketDataService = new AngelOneMarketDataService(env, sessionService);
+  const entitlements = new EntitlementService(env);
   // Keep the private WebSocket feed synchronized with rotated broker tokens.
   sessionService.on(
     'refreshed',
@@ -492,6 +494,26 @@ export function createAngelOneRouter(
           );
         }
 
+        // Match the existing market-history entitlement policy.
+        // One-minute Angel One candles require verified Paid access.
+        if (
+          parsed.data.interval === 'ONE_MINUTE' &&
+          !entitlements.hasFeatureAccess(
+            req.auth!.tier,
+            'advancedStockCharts',
+          )
+        ) {
+          throw new HttpApiError(
+            403,
+            'SUBSCRIPTION_TIER_REQUIRED',
+            '1-minute intraday historical data requires a Paid Intelligence subscription.',
+            {
+              requiredFeature: 'advancedStockCharts',
+              interval: parsed.data.interval,
+            },
+          );
+        }
+
         const data = await marketDataService.getHistoricalCandles(
           req.auth!.userId,
           parsed.data,
@@ -802,6 +824,7 @@ export function createAngelOneRouter(
 
   return router;
 }
+
 
 
 
