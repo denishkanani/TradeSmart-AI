@@ -398,21 +398,27 @@ export function PortfolioTrackerPage({
         if (holdingExchangeFilter !== 'ALL' && h.exchange !== holdingExchangeFilter) return false;
         if (q) {
           const inSym = h.symbol.toLowerCase().includes(q);
-          const inSec = h.sector.toLowerCase().includes(q);
+          const inName = h.symbol.toLowerCase().includes(q);
+          const inSector = h.sector.toLowerCase().includes(q);
           const inTags = (h.tags ?? []).some((t) => t.toLowerCase().includes(q));
-          if (!inSym && !inSec && !inTags) return false;
+          if (!inSym && !inName && !inSector && !inTags) return false;
         }
         return true;
       })
       .sort((a, b) => {
-        if (holdingSortBy === 'symbol') return a.symbol.localeCompare(b.symbol);
-        if (holdingSortBy === 'invested') return b.investedAmountInr - a.investedAmountInr;
-        if (holdingSortBy === 'pnlPct') {
-          return (b.unrealizedPnlPct ?? -999999) - (a.unrealizedPnlPct ?? -999999);
+        switch (holdingSortBy) {
+          case 'invested':
+            return b.investedAmountInr - a.investedAmountInr;
+          case 'pnlPct':
+            return (b.unrealizedPnlPct ?? -Infinity) - (a.unrealizedPnlPct ?? -Infinity);
+          case 'symbol':
+            return a.symbol.localeCompare(b.symbol);
+          case 'allocation':
+          default:
+            return b.allocationPct - a.allocationPct;
         }
-        return b.allocationPct - a.allocationPct;
       });
-  }, [performance, holdingSearch, holdingExchangeFilter, holdingSortBy]);
+  }, [performance?.holdings, holdingSearch, holdingExchangeFilter, holdingSortBy]);
 
   const pnlTotal = performance?.summary.unrealizedPnlInr ?? detail?.summary.totalUnrealizedPnlInr ?? null;
   const pnlPct = performance?.summary.unrealizedPnlPct ?? detail?.summary.totalUnrealizedPnlPct ?? null;
@@ -442,7 +448,7 @@ export function PortfolioTrackerPage({
             Non-Custodial Manual Portfolio Tracking — No funds held, no wallets, no trade execution.
           </p>
           <p className="text-xs text-[var(--ts-text-secondary)]">
-            Track manual NSE/BSE holdings, log non-executable historical transactions, compute TWR/XIRR returns, compare against Indian benchmarks, and configure informational alerts.
+            Track manual NSE/BSE holdings, log non-executable historical transactions, compute historical price-return/XIRR metrics, compare against Indian benchmarks, and configure informational alerts.
           </p>
         </div>
 
@@ -599,14 +605,11 @@ export function PortfolioTrackerPage({
                         <button
                           key={p}
                           type="button"
-                          onClick={() => {
-                            setErrorMessage(null);
-                            setPeriod(p);
-                          }}
-                          className={`whitespace-nowrap shrink-0 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                          onClick={() => setPeriod(p)}
+                          className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
                             period === p
-                              ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
-                              : 'border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] text-[var(--ts-text-secondary)] hover:text-white'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'text-[var(--ts-text-muted)] hover:bg-white/5 hover:text-white'
                           }`}
                         >
                           {p}
@@ -615,20 +618,19 @@ export function PortfolioTrackerPage({
                     </div>
                     <SecondaryButton
                       size="sm"
+                      onClick={() => {
+                        void loadPortfolioWorkspace(selectedPortfolioId!, period);
+                        if (activeTab === 'benchmarks') {
+                          void loadBenchmark(selectedPortfolioId!, benchmarkCode, period);
+                        }
+                      }}
                       leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
-                      onClick={() => void loadPortfolioWorkspace(detail.portfolio.id, period)}
                     >
                       Refresh
                     </SecondaryButton>
-                    <PrimaryButton
-                      size="sm"
-                      leftIcon={<Plus className="h-4 w-4" aria-hidden="true" />}
-                      onClick={openAddHoldingModal}
-                    >
-                      Log Holding
-                    </PrimaryButton>
                   </div>
                 </div>
+
 
                 {/* Workspace Navigation Tabs */}
                 <div
@@ -723,7 +725,7 @@ export function PortfolioTrackerPage({
                     />
                   </div>
 
-                  {/* Section 5 & 6: Performance Metrics (TWR / XIRR / Simple) & Realized vs Unrealized */}
+                  {/* Section 5 & 6: Performance Metrics (Historical / XIRR / Simple) & Realized vs Unrealized */}
                   {performance && (
                     <div className="grid gap-5 lg:grid-cols-2">
                       <GlassCard padding="md" className="space-y-3">
@@ -746,7 +748,7 @@ export function PortfolioTrackerPage({
                           </div>
                           <div className="rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] p-3">
                             <div className="text-[11px] text-[var(--ts-text-muted)]">
-                              Time-Weighted (TWR)
+                              Historical Return (Constant Share)
                             </div>
                             <div className="mt-1 text-base font-semibold text-white ts-tabular">
                               {performance.returnMetrics.timeWeightedReturn.valuePct !== null
@@ -759,7 +761,7 @@ export function PortfolioTrackerPage({
                                 ? `Annualized: ${performance.returnMetrics.timeWeightedReturn.annualizedPct.toFixed(2)}%`
                                 : performance.returnMetrics.timeWeightedReturn.annualizationNote ??
                                   performance.returnMetrics.timeWeightedReturn.reason ??
-                                  'Chain-linked daily'}
+                                  'Constant-share historical price return'}
                             </div>
                           </div>
                           <div className="rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] p-3">
@@ -798,6 +800,7 @@ export function PortfolioTrackerPage({
                             </div>
                             <div className="mt-1 text-[11px] text-[var(--ts-text-muted)]">
                               Dividends: {formatInrAmount(performance.summary.dividendIncomeInr)} ·
+                              
                               Charges: {formatInrAmount(performance.summary.totalChargesInr)}
                             </div>
                           </div>
@@ -1001,7 +1004,7 @@ export function PortfolioTrackerPage({
                                       </button>
                                       <button
                                         type="button"
-                                        aria-label={`Remove ${row.symbol} holding`}
+                                        aria-label={`Delete ${row.symbol} holding`}
                                         onClick={() => void handleDeleteHolding(row.holdingId)}
                                         className="rounded p-1 text-[var(--ts-text-muted)] hover:text-rose-400"
                                       >
@@ -1198,12 +1201,15 @@ export function PortfolioTrackerPage({
             <TextInput
               label="Avg Purchase Price (INR)"
               type="number"
-              min="0.01"
-              step="0.01"
+                            min="0.01"
+              step="any"
               required
               value={holdingDraft.averagePurchasePriceInr}
               onChange={(e) =>
-                setHoldingDraft((prev) => ({ ...prev, averagePurchasePriceInr: e.target.value }))
+                setHoldingDraft((prev) => ({
+                  ...prev,
+                  averagePurchasePriceInr: e.target.value,
+                }))
               }
             />
           </div>
@@ -1220,33 +1226,36 @@ export function PortfolioTrackerPage({
             />
             <TextInput
               label="Sector"
-              placeholder="e.g., Information Technology"
               value={holdingDraft.sector}
               onChange={(e) => setHoldingDraft((prev) => ({ ...prev, sector: e.target.value }))}
+              placeholder="e.g., Technology"
             />
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            <TextInput
-              label="Tags (Comma-separated, optional)"
-              placeholder="e.g., Core, Dividend, LargeCap"
-              value={holdingDraft.tagsText}
-              onChange={(e) => setHoldingDraft((prev) => ({ ...prev, tagsText: e.target.value }))}
-            />
-            <TextInput
-              label="Notes (Optional)"
-              placeholder="Long-term research thesis"
+          <TextInput
+            label="Tags (comma separated)"
+            value={holdingDraft.tagsText}
+            onChange={(e) => setHoldingDraft((prev) => ({ ...prev, tagsText: e.target.value }))}
+            placeholder="e.g., core, long-term, dividend"
+          />
+
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-slate-300">Notes</label>
+            <textarea
+              rows={3}
               value={holdingDraft.notes}
               onChange={(e) => setHoldingDraft((prev) => ({ ...prev, notes: e.target.value }))}
+              className="w-full rounded-lg border border-[var(--ts-border-subtle)] bg-[var(--ts-bg-elevated)] px-3 py-2 text-sm text-white placeholder:text-[var(--ts-text-muted)] focus:border-emerald-500/60 focus:outline-none"
+              placeholder="Optional investment thesis or notes..."
             />
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <SecondaryButton type="button" size="sm" onClick={() => setHoldingModalOpen(false)}>
+            <SecondaryButton type="button" onClick={() => setHoldingModalOpen(false)}>
               Cancel
             </SecondaryButton>
-            <PrimaryButton type="submit" size="sm" loading={savingHolding}>
-              {editingHoldingId ? 'Update Holding' : 'Save Holding'}
+            <PrimaryButton type="submit" loading={savingHolding}>
+              {editingHoldingId ? 'Save Changes' : 'Add Holding'}
             </PrimaryButton>
           </div>
         </form>
@@ -1257,9 +1266,9 @@ export function PortfolioTrackerPage({
         open={editPortfolioOpen}
         onClose={() => setEditPortfolioOpen(false)}
         title="Edit Portfolio Details"
-        description="Update the label and description for this manual portfolio tracker."
+        description="Update the name and description of this manual portfolio tracker."
       >
-        <form onSubmit={handleUpdatePortfolioMeta} className="space-y-3 text-xs">
+        <form onSubmit={handleUpdatePortfolioMeta} className="space-y-3">
           <TextInput
             label="Portfolio Name"
             required
@@ -1272,15 +1281,15 @@ export function PortfolioTrackerPage({
             onChange={(e) => setEditPortfolioDesc(e.target.value)}
           />
           <div className="flex justify-end gap-2 pt-2">
-            <SecondaryButton type="button" size="sm" onClick={() => setEditPortfolioOpen(false)}>
+            <SecondaryButton type="button" onClick={() => setEditPortfolioOpen(false)}>
               Cancel
             </SecondaryButton>
-            <PrimaryButton type="submit" size="sm">
-              Save Changes
-            </PrimaryButton>
+            <PrimaryButton type="submit">Save Portfolio</PrimaryButton>
           </div>
         </form>
       </Modal>
     </ResponsiveContainer>
   );
 }
+
+

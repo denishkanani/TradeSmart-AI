@@ -32,9 +32,10 @@ export function calculatePortfolioTrackingSummary(
   let totalEstimatedValue = 0;
 
   const stockBreakdown: StockHoldingPerformance[] = rawInvested.map(({ holding, avgPrice, invested }) => {
-    const key = `${holding.exchange}:${holding.symbol.toUpperCase()}`;
+    const normalizedSymbol = holding.symbol.trim().toUpperCase().replace(/-EQ$/, '');
+    const key = `${holding.exchange}:${normalizedSymbol}`;
     const latestPrice = latestPricesByKey[key];
-    const hasPrice = typeof latestPrice === 'number' && Number.isFinite(latestPrice) && latestPrice >= 0;
+    const hasPrice = typeof latestPrice === 'number' && Number.isFinite(latestPrice) && latestPrice > 0;
 
     if (!hasPrice) {
       valuationComplete = false;

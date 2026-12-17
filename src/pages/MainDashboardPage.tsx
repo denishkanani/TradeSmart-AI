@@ -19,15 +19,16 @@ import {
 import type { NavRouteId } from '../config/navigation';
 import { useAuth } from '../context/AuthContext';
 import {
-  ApiHttpError,
+  fetchAngelOneMarketStatus,
+  fetchAngelOneQuotes,
+  searchAngelOneInstruments,
   fetchMarketOverview,
-  fetchMarketQuote,
   fetchPortfolios,
   fetchSubscriptionPlans,
   fetchWatchlists,
-  searchMarketInstruments,
 } from '../services/apiClient';
 import type {
+  AngelOneInstrumentDto,
   InstrumentDirectoryRecordDto,
   MarketOverviewResponseDto,
   NormalizedMarketQuoteDto,
@@ -110,6 +111,11 @@ export function MainDashboardPage({
   const [marketOverview, setMarketOverview] = useState<MarketOverviewResponseDto | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [overviewError, setOverviewError] = useState<string | null>(null);
+  // Per-user Angel One benchmark quotes.
+  const [angelOneBenchmarks, setAngelOneBenchmarks] = useState<
+    Record<string, NormalizedMarketQuoteDto>
+  >({});
+  const [angelOneMarketError, setAngelOneMarketError] = useState<string | null>(null);
 
   // Persisted Account Summary State
   const [persistedWatchlistCount, setPersistedWatchlistCount] = useState<number | null>(null);
@@ -241,6 +247,202 @@ export function MainDashboardPage({
       });
   }, [executeWithAuth, isAuthenticated]);
 
+  // Fetch benchmark quotes from the authenticated Angel One session.
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setAngelOneBenchmarks({});
+      setAngelOneMarketError(null);
+      return;
+    }
+
+    let disposed = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
+
+    const refreshAngelOneBenchmarks = async () => {
+      try {
+        const result = await executeWithAuth(async (token) => {
+          const status = await fetchAngelOneMarketStatus(token);
+
+          if (!status.connected || !status.session) {
+            throw new Error('Angel One broker session is not connected.');
+          }
+
+          const [niftyResult, sensexResult, bankResult] = await Promise.all([
+            searchAngelOneInstruments(token, {
+              query: 'NIFTY 50',
+              exchange: 'NSE',
+              limit: 100,
+            }),
+            searchAngelOneInstruments(token, {
+              query: 'SENSEX',
+              exchange: 'BSE',
+              limit: 100,
+            }),
+            searchAngelOneInstruments(token, {
+              query: 'BANK NIFTY',
+              exchange: 'NSE',
+              limit: 100,
+            }),
+          ]);
+
+          const findIndex = (
+            items: AngelOneInstrumentDto[],
+            kind: 'NIFTY' | 'SENSEX' | 'BANKNIFTY',
+          ) => items.find((item) => {
+            if ((item.instrumenttype ?? '').toUpperCase() !== 'AMXIDX') {
+              return false;
+            }
+
+            const text = `${item.symbol} ${item.name ?? ''}`
+              .toUpperCase()
+              .replace(/[^A-Z0-9]/g, '');
+
+            if (kind === 'NIFTY') {
+              return text.includes('NIFTY50') && !text.includes('BANK');
+            }
+            if (kind === 'SENSEX') return text.includes('SENSEX');
+            return text.includes('BANKNIFTY');
+          });
+
+          const selected = [
+            {
+              id: 'nifty50',
+              exchange: 'NSE',
+              instrument: findIndex(niftyResult.instruments, 'NIFTY'),
+            },
+            {
+              id: 'sensex',
+              exchange: 'BSE',
+              instrument: findIndex(sensexResult.instruments, 'SENSEX'),
+            },
+            {
+              id: 'banknifty',
+              exchange: 'NSE',
+              instrument: findIndex(bankResult.instruments, 'BANKNIFTY'),
+            },
+          ].filter((item): item is {
+            id: string;
+            exchange: string;
+            instrument: AngelOneInstrumentDto;
+          } => item.instrument !== undefined);
+
+          if (selected.length === 0) {
+            throw new Error('Angel One benchmark instruments were not found.');
+          }
+
+          const exchangeTokens: Record<string, string[]> = {};
+
+          for (const item of selected) {
+            exchangeTokens[item.exchange] ??= [];
+            exchangeTokens[item.exchange].push(item.instrument.token);
+          }
+
+          const quoteResponse = await fetchAngelOneQuotes(token, {
+            mode: 'FULL',
+            exchangeTokens,
+          });
+
+          const payload = quoteResponse.data as {
+            fetched?: Array<Record<string, unknown>>;
+          } | null;
+
+          const fetched = Array.isArray(payload?.fetched)
+            ? payload.fetched
+            : [];
+
+          const fetchedAt = new Date().toISOString();
+          const next: Record<string, NormalizedMarketQuoteDto> = {};
+
+          for (const item of selected) {
+            const row = fetched.find(
+              (quote) => String(quote.symbolToken ?? '') === item.instrument.token,
+            );
+
+            if (!row) continue;
+
+            const price = Number(row.ltp);
+            if (!Number.isFinite(price) || price <= 0) continue;
+
+            const close = Number(row.close);
+            const net = Number(row.netChange);
+            const pct = Number(row.percentChange);
+
+            next[item.id] = {
+              instrumentId: `${item.exchange}:${item.instrument.token}`,
+              exchange: item.exchange as ExchangeCode,
+              symbol: item.instrument.symbol,
+              companyName: item.instrument.name ?? item.instrument.symbol,
+              instrumentType: 'INDEX',
+              currency: 'INR',
+              lastPrice: price,
+              previousClose: Number.isFinite(close) && close > 0 ? close : null,
+              change: Number.isFinite(net)
+                ? net
+                : Number.isFinite(close) && close > 0
+                  ? price - close
+                  : null,
+              changePercent: Number.isFinite(pct) ? pct : null,
+              open: Number.isFinite(Number(row.open)) ? Number(row.open) : null,
+              high: Number.isFinite(Number(row.high)) ? Number(row.high) : null,
+              low: Number.isFinite(Number(row.low)) ? Number(row.low) : null,
+              volume: Number.isFinite(Number(row.tradeVolume))
+                ? Number(row.tradeVolume)
+                : null,
+              freshness: 'DELAYED',
+              isCached: false,
+              cachedAt: null,
+              provenance: {
+                sourceId: 'ANGEL_ONE',
+                sourceName: 'Angel One SmartAPI REST',
+                feedMode: 'DELAYED',
+                isLive: false,
+                isDelayed: true,
+                delayMinutes: null,
+                marketTimestamp: fetchedAt,
+                sourceTimestamp: fetchedAt,
+                fetchedAt,
+                receivedAt: fetchedAt,
+                timezone: 'Asia/Kolkata',
+                disclaimer: 'REST quote. Exchange timestamp and delay are not independently verified.',
+              },
+            };
+          }
+
+          if (Object.keys(next).length === 0) {
+            throw new Error('Angel One returned no usable benchmark quotes.');
+          }
+
+          return next;
+        });
+
+        if (!disposed) {
+          setAngelOneBenchmarks(result);
+          setAngelOneMarketError(null);
+        }
+      } catch (error) {
+        if (!disposed) {
+          setAngelOneMarketError(
+            error instanceof Error
+              ? error.message
+              : 'Unable to load Angel One benchmark quotes.',
+          );
+        }
+      }
+    };
+
+    void refreshAngelOneBenchmarks();
+
+    timer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshAngelOneBenchmarks();
+      }
+    }, 15_000);
+
+    return () => {
+      disposed = true;
+      if (timer) clearInterval(timer);
+    };
+  }, [executeWithAuth, isAuthenticated]);
   // Keep market overview fresh while the dashboard is visible.
   useEffect(() => {
     let refreshTimer: ReturnType<typeof setInterval> | null = null;
@@ -273,6 +475,7 @@ export function MainDashboardPage({
 
   useEffect(() => {
     const trimmed = effectiveSearchQuery.trim();
+
     if (!trimmed) {
       setSearchLoading(false);
       setSearchResults([]);
@@ -280,53 +483,221 @@ export function MainDashboardPage({
       return;
     }
 
-    const controller = new AbortController();
+    if (!isAuthenticated) {
+      setSearchResults([]);
+      setSearchMessage('Sign in to search your Angel One instrument directory.');
+      return;
+    }
+
+    let active = true;
     setSearchLoading(true);
     setSearchMessage(null);
 
-    const timer = setTimeout(() => {
-      searchMarketInstruments(
-        { q: trimmed, exchange: exchangeFilter, page: 1, limit: 15 },
-        controller.signal,
-      )
-        .then((res) => {
-          setSearchResults(res.items);
-          setSearchMessage(res.items.length === 0 ? `No verified symbols matching "${trimmed}".` : null);
-        })
-        .catch((err: unknown) => {
-          if (err instanceof Error && err.name === 'AbortError') return;
-          setSearchResults([]);
-          if (err instanceof ApiHttpError && err.code === 'PROVIDER_NOT_CONFIGURED') {
-            setSearchMessage('Market data provider is not configured.');
-          } else {
-            setSearchMessage(err instanceof Error ? err.message : 'Unable to search verified instruments.');
+    const timer = window.setTimeout(async () => {
+      try {
+        const results = await executeWithAuth(async (token) => {
+          const status = await fetchAngelOneMarketStatus(token);
+
+          if (!status.connected || !status.session) {
+            throw new Error('Angel One broker session is not connected. Connect your broker session in Account Security.');
           }
-        })
-        .finally(() => {
-          setSearchLoading(false);
+
+          const exchanges: Array<'NSE' | 'BSE'> =
+            exchangeFilter === 'ALL' ? ['NSE', 'BSE'] : [exchangeFilter];
+
+          const responses = await Promise.all(
+            exchanges.map((exchange) =>
+              searchAngelOneInstruments(token, {
+                query: trimmed,
+                exchange,
+                limit: 30,
+              }),
+            ),
+          );
+
+          return responses.flatMap((response) => response.instruments);
         });
-    }, 220);
+
+        if (!active) return;
+
+        const now = new Date().toISOString();
+
+        const mapped: InstrumentDirectoryRecordDto[] = results.map((item) => {
+          const exchange = item.exch_seg as ExchangeCode;
+          const instrumentType =
+            item.instrumenttype === 'AMXIDX'
+              ? 'INDEX'
+              : item.instrumenttype === 'ETF'
+                ? 'ETF'
+                : 'EQUITY';
+
+          return {
+            instrumentId: `ANGELONE:${exchange}:${item.token}`,
+            exchange,
+            symbol: item.symbol,
+            companyName: item.name || item.symbol,
+            instrumentType,
+            isin: null,
+            exchangeToken: item.token,
+            tradingStatus: null,
+            sector: null,
+            directoryUpdatedAt: now,
+            provenance: {
+              sourceId: 'ANGEL_ONE_SMARTAPI',
+              sourceName: 'Angel One SmartAPI Instrument Master',
+              feedMode: 'HISTORICAL',
+              isLive: false,
+              isDelayed: false,
+              delayMinutes: null,
+              marketTimestamp: now,
+              fetchedAt: now,
+              timezone: 'Asia/Kolkata',
+              disclaimer: 'Instrument directory data. This does not represent a live market quote.',
+            },
+          };
+        });
+
+        setSearchResults(mapped);
+        setSearchMessage(
+          mapped.length === 0
+            ? `No Angel One instruments matching "${trimmed}".`
+            : null,
+        );
+      } catch (err) {
+        if (!active) return;
+
+        setSearchResults([]);
+        setSearchMessage(
+          err instanceof Error
+            ? err.message
+            : 'Unable to search Angel One instruments.',
+        );
+      } finally {
+        if (active) setSearchLoading(false);
+      }
+    }, 250);
 
     return () => {
-      clearTimeout(timer);
-      controller.abort();
+      active = false;
+      window.clearTimeout(timer);
     };
-  }, [effectiveSearchQuery, exchangeFilter]);
+  }, [effectiveSearchQuery, exchangeFilter, isAuthenticated, executeWithAuth]);
 
   const handleInspectInstrument = async (inst: InstrumentDirectoryRecordDto) => {
     setSelectedQuoteLoading(true);
     setSelectedQuoteError(null);
+    setSelectedQuote(null);
+
     try {
-      const res = await fetchMarketQuote(inst.exchange, inst.symbol);
-      setSelectedQuote(res.quote);
+      const exchangeToken = inst.exchangeToken;
+
+      if (!exchangeToken) {
+        throw new Error('Angel One exchange token is unavailable for this instrument.');
+      }
+
+      const quote = await executeWithAuth(async (token) => {
+        const status = await fetchAngelOneMarketStatus(token);
+
+        if (!status.connected || !status.session) {
+          throw new Error('Angel One broker session is not connected.');
+        }
+
+        const response = await fetchAngelOneQuotes(token, {
+          mode: 'FULL',
+          exchangeTokens: {
+            [inst.exchange]: [exchangeToken],
+          },
+        });
+
+        const root = response.data as Record<string, unknown>;
+        const nested = root.data as Record<string, unknown> | undefined;
+
+        const fetched =
+          (Array.isArray(root.fetched) ? root.fetched :
+          Array.isArray(nested?.fetched) ? nested.fetched :
+          Array.isArray(nested?.data) ? nested.data : []) as Record<string, unknown>[];
+
+        const row = fetched.find(
+          (item) =>
+            String(item.symbolToken ?? item.token ?? '') === exchangeToken,
+        ) ?? fetched[0];
+
+        if (!row) {
+          throw new Error('Angel One returned no quote for this instrument.');
+        }
+
+        const numeric = (value: unknown): number | null => {
+          if (value === null || value === undefined || value === '') return null;
+          const parsed = Number(value);
+          return Number.isFinite(parsed) ? parsed : null;
+        };
+
+        const ltp = numeric(row.ltp);
+
+        if (ltp === null) {
+          throw new Error('Angel One quote did not contain a valid last traded price.');
+        }
+
+        const previousClose = numeric(row.close);
+        const change = numeric(row.netChange) ??
+          (previousClose !== null ? ltp - previousClose : null);
+
+        const changePercent = numeric(row.percentChange) ??
+          (change !== null && previousClose !== null && previousClose !== 0
+            ? (change / previousClose) * 100
+            : null);
+
+        const now = new Date().toISOString();
+        const exchangeTimestamp =
+          typeof row.exchFeedTime === 'string' ? row.exchFeedTime : undefined;
+
+        const normalized: NormalizedMarketQuoteDto = {
+          instrumentId: inst.instrumentId,
+          exchange: inst.exchange,
+          symbol: inst.symbol,
+          companyName: inst.companyName,
+          instrumentType: inst.instrumentType,
+          currency: 'INR',
+          lastPrice: ltp,
+          previousClose,
+          change,
+          changePercent,
+          open: numeric(row.open),
+          high: numeric(row.high),
+          low: numeric(row.low),
+          volume: numeric(row.tradeVolume),
+          freshness: 'DELAYED',
+          isCached: false,
+          cachedAt: null,
+          provenance: {
+            sourceId: 'ANGEL_ONE_SMARTAPI',
+            sourceName: 'Angel One SmartAPI REST Quote',
+            feedMode: 'DELAYED',
+            isLive: false,
+            isDelayed: true,
+            delayMinutes: null,
+            marketTimestamp: now,
+            exchangeTimestamp,
+            fetchedAt: now,
+            receivedAt: now,
+            timezone: 'Asia/Kolkata',
+            disclaimer: 'REST quote retrieved from the connected Angel One account. Exchange timestamp and real-time entitlement must be independently verified.',
+          },
+        };
+
+        return normalized;
+      });
+
+      setSelectedQuote(quote);
     } catch (err) {
       setSelectedQuote(null);
-      setSelectedQuoteError(err instanceof Error ? err.message : 'Price unavailable.');
+      setSelectedQuoteError(
+        err instanceof Error ? err.message : 'Angel One price unavailable.',
+      );
     } finally {
       setSelectedQuoteLoading(false);
     }
   };
-
   const fallbackClock = useMemo(() => evaluateIndianMarketStatus(new Date(), false, null), []);
   const nseSession = marketOverview?.session.nse;
   const feedInfo = marketOverview?.feed;
@@ -517,7 +888,9 @@ export function MainDashboardPage({
 
         <div className="grid gap-4 md:grid-cols-3">
           {MARKET_BENCHMARKS.map((bench) => {
-            const match = marketOverview?.indices.find((i) => i.indexId === bench.id);
+            const match =
+              angelOneBenchmarks[bench.id] ??
+              marketOverview?.indices.find((i) => i.indexId === bench.id);
             const pct = match?.changePercent ?? null;
             const chg = match?.change ?? null;
             const deltaDir: MarketDirection =
@@ -538,7 +911,7 @@ export function MainDashboardPage({
                 subtitle={
                   match
                     ? `${match.provenance.feedMode} · ${formatIstTimestamp(match.provenance.exchangeTimestamp ?? match.provenance.marketTimestamp)} · ${match.provenance.sourceName}`
-                    : feedInfo?.message ?? 'Market data provider is not configured.'
+                    : angelOneMarketError ?? feedInfo?.message ?? 'Market data provider is not configured.'
                 }
                 icon={<Activity className="h-4 w-4" aria-hidden="true" />}
               />
@@ -554,7 +927,7 @@ export function MainDashboardPage({
             </span>
           </span>
           <span className="ts-tabular">
-            Source: <strong className="text-slate-200">{feedInfo?.providerName ?? 'Unconfigured'}</strong> · Last Synced:{' '}
+            Source: <strong className="text-slate-200">{Object.keys(angelOneBenchmarks).length > 0 ? 'Angel One SmartAPI REST' : feedInfo?.providerName ?? 'Unconfigured'}</strong> · Last Synced:{' '}
             {feedInfo?.lastUpdatedAt ? formatIstTimestamp(feedInfo.lastUpdatedAt) : 'Not synced'}
           </span>
         </div>
@@ -1157,3 +1530,5 @@ export function MainDashboardPage({
     </ResponsiveContainer>
   );
 }
+
+

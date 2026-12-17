@@ -1,7 +1,7 @@
 /**
  * @fileoverview Deterministic Portfolio Performance Engine (Phase 10).
  * Computes invested capital, unrealized/realized P&L, dividends, charges, simple return,
- * Time-Weighted Return (TWR), Money-Weighted Return (XIRR), daily return curves,
+ * constant-share historical return, Money-Weighted Return (XIRR), daily return curves,
  * monthly return summaries, top/worst performers, and reuses Phase 9 exposure/HHI analytics.
  *
  * Strictly non-custodial. Never fabricates prices, candles, or transactions.
@@ -39,6 +39,40 @@ import {
   type ReturnMetricResult,
 } from './portfolio.intelligence.types';
 
+/**
+ * Resolve quote freshness without treating old timestamps as fresh.
+ * Explicit provider classifications take precedence.
+ * Unclassified quotes older than 60 minutes are stale.
+ */
+function resolvePortfolioQuoteFreshness(
+  quote: NormalizedMarketQuote,
+  nowIso: string,
+): FeedFreshness {
+  if (quote.freshness) {
+    return quote.freshness;
+  }
+
+  const timestamp =
+    quote.provenance.exchangeTimestamp ??
+    quote.provenance.marketTimestamp;
+
+  const marketTime = timestamp ? Date.parse(timestamp) : Number.NaN;
+  const nowTime = Date.parse(nowIso);
+
+  if (
+    Number.isFinite(marketTime) &&
+    Number.isFinite(nowTime)
+  ) {
+    const ageMs = nowTime - marketTime;
+
+    // Future timestamps are not automatically classified as stale.
+    if (ageMs > 60 * 60 * 1000) {
+      return 'STALE';
+    }
+  }
+
+  return quote.provenance.isDelayed ? 'DELAYED' : 'FRESH';
+}
 function round2(value: number): number {
   return Number(value.toFixed(2));
 }
@@ -229,9 +263,12 @@ export interface PortfolioHistoricalPerformanceOutput {
 }
 
 /**
- * Computes chain-linked Time-Weighted Return (TWR), daily value/return series,
+ * Computes a constant-share historical price return, daily value/return series,
  * and monthly performance table using verified historical daily OHLCV closes.
- * Never forward-fills missing dates or fabricates prices.
+ * This is not account-level TWR: daily share quantities are held constant and
+ * historical buys/sells are not replayed into daily holdings. Never forward-fills
+ * missing dates or fabricates prices. The legacy DTO field remains named
+ * `timeWeightedReturn` for API compatibility; its `method` identifies the actual method.
  */
 export function computePortfolioHistoricalSeries(input: {
   holdings: TrackedHoldingEntity[];
@@ -248,7 +285,7 @@ export function computePortfolioHistoricalSeries(input: {
       timeWeightedReturn: {
         valuePct: null,
         status: 'INSUFFICIENT_DATA',
-        method: 'CHAIN_LINKED_DAILY_TWR',
+        method: 'CONSTANT_SHARE_HISTORICAL_RETURN',
         reason: 'Add at least one manually tracked holding to compute historical performance.',
       },
       coverage: {
@@ -289,7 +326,7 @@ export function computePortfolioHistoricalSeries(input: {
 
   if (missingSymbols.length > 0) {
     limitations.push(
-      `Historical daily OHLCV candles are unavailable for ${missingSymbols.length} holding(s) (${missingSymbols.join(', ')}). Portfolio historical curve and TWR require complete verified history across all active holdings and will not substitute fabricated prices.`,
+      `Historical daily OHLCV candles are unavailable for ${missingSymbols.length} holding(s) (${missingSymbols.join(', ')}). Portfolio historical curve and constant-share historical return require complete verified history across all active holdings and will not substitute fabricated prices.`,
     );
     return {
       dailySeries: [],
@@ -297,7 +334,7 @@ export function computePortfolioHistoricalSeries(input: {
       timeWeightedReturn: {
         valuePct: null,
         status: normalizedSeries.length === 0 ? 'UNAVAILABLE' : 'INSUFFICIENT_DATA',
-        method: 'CHAIN_LINKED_DAILY_TWR',
+        method: 'CONSTANT_SHARE_HISTORICAL_RETURN',
         reason: `Verified historical candles are missing for ${missingSymbols.join(', ')}.`,
       },
       coverage: {
@@ -322,7 +359,7 @@ export function computePortfolioHistoricalSeries(input: {
       timeWeightedReturn: {
         valuePct: null,
         status: 'INSUFFICIENT_DATA',
-        method: 'CHAIN_LINKED_DAILY_TWR',
+        method: 'CONSTANT_SHARE_HISTORICAL_RETURN',
         reason: 'Insufficient overlapping trading dates across portfolio holdings.',
       },
       coverage: {
@@ -358,7 +395,7 @@ export function computePortfolioHistoricalSeries(input: {
       timeWeightedReturn: {
         valuePct: null,
         status: 'INSUFFICIENT_DATA',
-        method: 'CHAIN_LINKED_DAILY_TWR',
+        method: 'CONSTANT_SHARE_HISTORICAL_RETURN',
         reason: `Insufficient verified trading dates within the ${input.period} window.`,
       },
       coverage: {
@@ -475,7 +512,7 @@ export function computePortfolioHistoricalSeries(input: {
     timeWeightedReturn: {
       valuePct: totalTwrPct,
       status: 'CALCULATED',
-      method: 'CHAIN_LINKED_DAILY_TWR',
+      method: 'CONSTANT_SHARE_HISTORICAL_RETURN',
       reason: null,
       annualizedPct,
       annualizationNote,
@@ -521,7 +558,7 @@ export function buildPortfolioPerformanceReport(
   // 2) Replay non-executable transaction ledger
   const ledger = replayPortfolioLedger(input.transactions, input.holdings);
 
-  // 3) Historical daily series & Time-Weighted Return
+  // 3) Historical daily series & constant-share historical return
   const historical = computePortfolioHistoricalSeries({
     holdings: input.holdings,
     transactions: input.transactions,
@@ -565,9 +602,19 @@ export function buildPortfolioPerformanceReport(
       investedAmountInr: alloc.investedAmountInr,
       currentPriceInr: alloc.currentPriceInr,
       dayChangePct:
-        quote && typeof quote.changePercent === 'number' && Number.isFinite(quote.changePercent)
+        quote &&
+        typeof quote.changePercent === 'number' &&
+        Number.isFinite(quote.changePercent)
           ? round2(quote.changePercent)
-          : null,
+          : quote &&
+              typeof quote.lastPrice === 'number' &&
+              Number.isFinite(quote.lastPrice) &&
+              quote.lastPrice > 0 &&
+              typeof quote.previousClose === 'number' &&
+              Number.isFinite(quote.previousClose) &&
+              quote.previousClose > 0
+            ? round2(((quote.lastPrice - quote.previousClose) / quote.previousClose) * 100)
+            : null,
       currentEstimatedValueInr: alloc.currentEstimatedValueInr,
       unrealizedPnlInr: alloc.unrealizedPnlInr,
       unrealizedPnlPct: alloc.unrealizedPnlPct,
@@ -662,19 +709,30 @@ export function buildPortfolioPerformanceReport(
   const providerSet = new Set<string>();
   const staleSymbols: string[] = [];
   const missingSymbols: string[] = [];
+  let missingHoldingCount = 0;
   let latestMarketTs: string | null = null;
   let hasDelayed = false;
 
   for (const h of holdingsDetail) {
     const quote = input.quotesByKey[h.instrumentId];
-    if (!quote || h.missingPriceFlag) {
-      missingSymbols.push(h.instrumentId);
+    const hasUsablePrice =
+      !!quote &&
+      typeof quote.lastPrice === 'number' &&
+      Number.isFinite(quote.lastPrice) &&
+      quote.lastPrice > 0 &&
+      !h.missingPriceFlag;
+
+    if (!hasUsablePrice) {
+      missingHoldingCount++;
+      if (!missingSymbols.includes(h.instrumentId)) {
+        missingSymbols.push(h.instrumentId);
+      }
       continue;
     }
     if (quote.provenance.sourceName) {
       providerSet.add(quote.provenance.sourceName);
     }
-    const freshness: FeedFreshness = quote.freshness ?? 'FRESH';
+    const freshness: FeedFreshness = resolvePortfolioQuoteFreshness(quote, valuedAt);
     if (isFreshnessStale(freshness)) {
       staleSymbols.push(h.instrumentId);
     } else if (freshness === 'DELAYED' || quote.provenance.isDelayed) {
@@ -691,7 +749,7 @@ export function buildPortfolioPerformanceReport(
   const overallFreshness: PortfolioPerformanceReport['freshness']['overallStatus'] =
     input.holdings.length === 0
       ? 'UNAVAILABLE'
-      : missingSymbols.length === input.holdings.length
+      : missingHoldingCount === input.holdings.length
         ? 'UNAVAILABLE'
         : missingSymbols.length > 0
           ? 'PARTIAL'

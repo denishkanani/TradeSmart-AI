@@ -81,14 +81,17 @@ export function createAngelOneRouter(
     distributedCache?: DistributedCacheService;
     rateLimitTelemetry?: RateLimitTelemetryRecorder;
     angelOneLoginRateLimiter?: RequestHandler;
+    sessionService?: AngelOneSessionService;
+    marketDataService?: AngelOneMarketDataService;
   } = {},
 ) {
   const router = Router();
   const authGuard = createAuthGuard(authService);
   const service = new AngelOneConnectionService(env, repository);
-  const sessionService = new AngelOneSessionService(env);
+  const sessionService = options.sessionService ?? new AngelOneSessionService(env);
   const feedService = new AngelOneFeedService();
-  const marketDataService = new AngelOneMarketDataService(env, sessionService);
+  const marketDataService =
+    options.marketDataService ?? new AngelOneMarketDataService(env, sessionService);
   const entitlements = new EntitlementService(env);
   // Keep the private WebSocket feed synchronized with rotated broker tokens.
   sessionService.on(

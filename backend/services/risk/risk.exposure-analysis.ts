@@ -32,7 +32,8 @@ export function buildPortfolioExposureAnalysis(
 ): PortfolioExposureAnalysis {
   const latestPricesByKey: Record<string, number | undefined> = {};
   for (const h of input.holdings) {
-    const key = `${h.exchange}:${h.symbol.toUpperCase()}`;
+    const normalizedSymbol = h.symbol.trim().toUpperCase().replace(/-EQ$/, '');
+    const key = `${h.exchange}:${normalizedSymbol}`;
     const q = input.quotesByKey[key];
     if (q && typeof q.lastPrice === 'number' && Number.isFinite(q.lastPrice) && q.lastPrice > 0) {
       latestPricesByKey[key] = q.lastPrice;
@@ -57,13 +58,22 @@ export function buildPortfolioExposureAnalysis(
   // If none have verified prices -> COST_BASIS_ONLY
   const holdingMeta = baseSummary.stockBreakdown.map((row, idx) => {
     const holding = input.holdings[idx];
-    const key = `${row.exchange}:${row.symbol.toUpperCase()}`;
+    const normalizedSymbol = row.symbol.trim().toUpperCase().replace(/-EQ$/, '');
+    const key = `${row.exchange}:${normalizedSymbol}`;
     const quote = input.quotesByKey[key] ?? null;
     const instrument = input.instrumentsByKey[key] ?? null;
 
-    const missingPrice = row.currentPriceInr === null;
+    // Freshness is a quality label, not a price-availability test. A stale quote
+    // remains numerically usable for an explicitly estimated valuation while its
+    // stale flag is surfaced separately to the caller.
+    const hasUsablePrice =
+      typeof quote?.lastPrice === 'number' &&
+      Number.isFinite(quote.lastPrice) &&
+      quote.lastPrice > 0 &&
+      row.currentPriceInr !== null;
+    const missingPrice = !hasUsablePrice;
     const freshness: FeedFreshness | 'MISSING' = quote ? (quote.freshness ?? 'FRESH') : 'MISSING';
-    const stalePrice = !missingPrice && quote !== null && isFreshnessStale(quote.freshness ?? 'FRESH');
+    const stalePrice = hasUsablePrice && isFreshnessStale(quote?.freshness ?? 'FRESH');
 
     if (missingPrice) {
       unpricedHoldingCount += 1;

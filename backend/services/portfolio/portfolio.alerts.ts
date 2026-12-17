@@ -46,7 +46,11 @@ export function evaluateSinglePortfolioAlertRule(
       const holding = targetKey
         ? report.holdings.find((h) => h.instrumentId === targetKey)
         : undefined;
-      if (!holding || holding.dayChangePct === null) {
+      if (
+        !holding ||
+        typeof holding.dayChangePct !== 'number' ||
+        !Number.isFinite(holding.dayChangePct)
+      ) {
         return {
           triggered: false,
           insufficientData: true,
@@ -171,9 +175,47 @@ export function evaluateSinglePortfolioAlertRule(
         report.dailySeries.length >= 2
           ? report.dailySeries[report.dailySeries.length - 1]
           : null;
-      const observedPct =
-        latestDay !== null ? latestDay.dailyReturnPct : report.summary.unrealizedPnlPct;
+      const hasDailyReturn =
+        latestDay !== null &&
+        typeof latestDay.dailyReturnPct === 'number' &&
+        Number.isFinite(latestDay.dailyReturnPct);
 
+      const dailyReturnPct = hasDailyReturn
+        ? latestDay.dailyReturnPct
+        : null;
+
+      // Fallback: calculate the weighted daily portfolio move from
+      // holdings with verified current values and finite daily changes.
+      const valuedHoldings = report.holdings.filter(
+        (holding) =>
+          typeof holding.currentEstimatedValueInr === 'number' &&
+          Number.isFinite(holding.currentEstimatedValueInr) &&
+          holding.currentEstimatedValueInr > 0 &&
+          typeof holding.dayChangePct === 'number' &&
+          Number.isFinite(holding.dayChangePct),
+      );
+
+      const weightedValue = valuedHoldings.reduce(
+        (total, holding) => total + holding.currentEstimatedValueInr!,
+        0,
+      );
+
+      const weightedDailyReturnPct =
+        weightedValue > 0
+          ? valuedHoldings.reduce(
+              (total, holding) =>
+                total +
+                holding.currentEstimatedValueInr! * holding.dayChangePct!,
+              0,
+            ) / weightedValue
+          : null;
+
+      // Alert on the latest verified quote moves first. The historical daily
+      // series is a candle-derived return and can lag an intraday REST quote;
+      // preferring it suppresses legitimate alerts when the broker quote has
+      // moved materially since the last completed candle.
+      const observedPct = weightedDailyReturnPct ?? dailyReturnPct;
+      const selectedDailyReturn = weightedDailyReturnPct === null;
       if (observedPct === null) {
         return {
           triggered: false,
@@ -190,7 +232,7 @@ export function evaluateSinglePortfolioAlertRule(
       const threshold = Math.abs(rule.thresholdValue);
       if (Math.abs(observedPct) >= threshold) {
         const sign = observedPct >= 0 ? '+' : '';
-        const basisLabel = latestDay !== null ? 'latest session change' : 'unrealized return';
+        const basisLabel = selectedDailyReturn ? 'latest session change' : 'weighted holding daily change';
         return {
           triggered: true,
           insufficientData: false,
@@ -215,8 +257,48 @@ export function evaluateSinglePortfolioAlertRule(
     }
 
     case 'CONCENTRATION_THRESHOLD': {
-      const largestPct = report.allocation.concentration.largestHoldingPct;
-      const largestSym = report.allocation.concentration.largestHoldingSymbol;
+      const reportedLargestPct = report.allocation.concentration.largestHoldingPct;
+      const reportedLargestSym = report.allocation.concentration.largestHoldingSymbol;
+
+      const valuedHoldings = report.holdings.filter(
+        (holding) =>
+          typeof holding.currentEstimatedValueInr === 'number' &&
+          Number.isFinite(holding.currentEstimatedValueInr) &&
+          holding.currentEstimatedValueInr > 0,
+      );
+
+      const totalVerifiedValue = valuedHoldings.reduce(
+        (total, holding) => total + holding.currentEstimatedValueInr!,
+        0,
+      );
+
+      const derivedLargest = [...valuedHoldings].sort(
+        (a, b) =>
+          (b.currentEstimatedValueInr ?? 0) -
+          (a.currentEstimatedValueInr ?? 0),
+      )[0];
+
+      const derivedLargestPct =
+        totalVerifiedValue > 0 && derivedLargest
+          ? round2(
+              ((derivedLargest.currentEstimatedValueInr ?? 0) /
+                totalVerifiedValue) *
+                100,
+            )
+          : null;
+
+      const largestPct =
+        derivedLargestPct ??
+        (typeof reportedLargestPct === 'number' &&
+        Number.isFinite(reportedLargestPct)
+          ? reportedLargestPct
+          : null);
+
+      const largestSym =
+        reportedLargestSym ??
+        derivedLargest?.symbol ??
+        null;
+
       if (largestPct === null || !largestSym) {
         return {
           triggered: false,
@@ -254,8 +336,19 @@ export function evaluateSinglePortfolioAlertRule(
     }
 
     case 'DATA_STALE_OR_UNAVAILABLE': {
-      const affectedCount =
-        report.freshness.staleSymbols.length + report.freshness.missingSymbols.length;
+      const affectedSymbols = new Set([
+        ...report.freshness.staleSymbols,
+        ...report.freshness.missingSymbols,
+        ...report.holdings
+          .filter((holding) =>
+            holding.priceFreshness === 'STALE' ||
+            holding.priceFreshness === 'UNAVAILABLE' ||
+            holding.priceFreshness === 'MISSING',
+          )
+          .map((holding) => holding.instrumentId),
+      ].map((value) => value.trim().toUpperCase()));
+
+      const affectedCount = affectedSymbols.size;
       if (affectedCount >= Math.max(1, rule.thresholdValue)) {
         const missingTxt =
           report.freshness.missingSymbols.length > 0
@@ -376,3 +469,5 @@ export async function evaluatePortfolioAlertRules(input: {
     disclaimer: MANDATORY_PORTFOLIO_DISCLAIMER,
   };
 }
+
+

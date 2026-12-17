@@ -244,7 +244,7 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
         'Angel One broker session connected. Session tokens remain on the server.',
       );
 
-      await loadAngelOneBrokerSession();
+      await loadAngelOneBrokerSession().catch(() => undefined);
     } catch (error) {
       setErrorMessage(
         error instanceof Error ? error.message : 'Angel One login failed.',
@@ -302,6 +302,11 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
       setAngelOneApiKey('');
       setAngelOneClientCode('');
       setAngelOneConsent(false);
+      setAngelOneAvailable(false);
+      setAngelOneSession(null);
+      setAngelOneMarketStatus(null);
+      setAngelOnePin('');
+      setAngelOneTotp('');
       setStatusNotice('Saved Angel One credentials deleted.');
     } catch (error) {
       setErrorMessage(
@@ -592,7 +597,7 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
 
               <button
                 type="button"
-                onClick={() => void loadAngelOneStatus()}
+                onClick={() => { void loadAngelOneStatus(); void loadAngelOneBrokerSession(); }}
                 disabled={angelOneLoading}
                 className="rounded-lg border border-[var(--ts-border-subtle)] px-3 py-2 text-xs text-white hover:bg-white/5 disabled:opacity-50"
               >
@@ -608,16 +613,16 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
 
                 <span
                   className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${
-                    angelOneStatus?.status === 'CONNECTED'
+                    angelOneStatus?.configured
                       ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                      : angelOneStatus?.status === 'PENDING'
-                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
-                        : 'border-[var(--ts-border-subtle)] text-[var(--ts-text-muted)]'
+                      : 'border-[var(--ts-border-subtle)] text-[var(--ts-text-muted)]'
                   }`}
                 >
                   {angelOneLoading
                     ? 'Checking...'
-                    : angelOneStatus?.status ?? 'Status unavailable'}
+                    : angelOneStatus?.configured
+                      ? 'SAVED'
+                      : 'NOT CONFIGURED'}
                 </span>
               </div>
 
@@ -713,7 +718,7 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-semibold text-white">
-                    Broker Login &amp; Live Market Session
+                    Broker Session &amp; Market Data
                   </h3>
                   <p className="mt-1 text-xs text-[var(--ts-text-muted)]">
                     Authenticate your own Angel One account for private market data.
@@ -765,13 +770,20 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
                   </SecondaryButton>
                 </div>
               ) : (
+                angelOneStatus?.configured ? (
                 <form onSubmit={handleAngelOneLogin} className="space-y-3">
-                  {!angelOneStatus?.configured && (
-                    <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
-                      Save your encrypted API key and client code above before logging in.
+                  {angelOneStatus.status === 'REAUTH_REQUIRED' && (
+                    <p role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+                      Your Angel One authorization needs to be renewed. Enter your current PIN and 6-digit TOTP to reconnect.
                     </p>
                   )}
 
+                  {angelOneStatus.status === 'ERROR' && (
+                    <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-200">
+                      The previous Angel One connection attempt failed. Check your broker credentials and try again.
+                      {angelOneStatus.lastErrorCode ? ` Error code: ${angelOneStatus.lastErrorCode}` : ''}
+                    </p>
+                  )}
                   <TextInput
                     label="Angel One PIN"
                     type="password"
@@ -797,7 +809,6 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
                     size="sm"
                     loading={angelOneLoggingIn}
                     disabled={
-                      !angelOneStatus?.configured ||
                       !angelOnePin.trim() ||
                       !/^\d{6}$/.test(angelOneTotp.trim())
                     }
@@ -811,12 +822,16 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
                     from this form after the attempt. They are not saved in browser storage.
                   </p>
                 </form>
+              ) : (
+                <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+                  Save your encrypted API key and client code above before connecting your broker session.
+                </p>
+              )
               )}
             </div>
             <p className="text-[11px] leading-relaxed text-[var(--ts-text-muted)]">
               TradeSmart AI is a non-custodial market intelligence platform.
-              This feature does not execute trades, access your funds, or
-              create a broker login session. Never share your PIN, password,
+              Angel One authentication creates a broker session for market-data access. This feature does not execute trades or access your funds. Never share your PIN, password,
               TOTP, JWT, or feed token.
             </p>
           </GlassCard>
@@ -914,3 +929,10 @@ export function AccountSecurityPage({ onNavigate }: AccountSecurityPageProps) {
     </ResponsiveContainer>
   );
 }
+
+
+
+
+
+
+

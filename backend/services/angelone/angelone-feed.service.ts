@@ -78,6 +78,44 @@ const HEARTBEAT_TIMEOUT_MS = 75_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 const MAX_RECONNECT_ATTEMPTS = 8;
 
+/**
+ * SmartAPI WebSocket V2 requires the raw JWT in Authorization.
+ * Unlike REST calls, the WebSocket handshake must not add a Bearer prefix.
+ */
+export function buildSmartApiWebSocketHeaders(
+  session: Pick<AngelOneSession, 'jwtToken' | 'apiKey' | 'clientCode' | 'feedToken'>,
+): Record<string, string> {
+  return {
+    Authorization: session.jwtToken,
+    'x-api-key': session.apiKey,
+    'x-client-code': session.clientCode,
+    'x-feed-token': session.feedToken,
+  };
+}
+
+/** Detect broker rejection messages without forwarding raw broker payloads. */
+export function isSmartApiFeedRejectionMessage(message: string): boolean {
+  if (message.trim().toLowerCase() === 'pong') return false;
+
+  try {
+    const payload: unknown = JSON.parse(message);
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return false;
+    }
+
+    const record = payload as Record<string, unknown>;
+    const errorCode = record.errorcode ?? record.errorCode ?? record.error_code;
+    const hasErrorCode =
+      typeof errorCode === 'string' ? errorCode.trim().length > 0 :
+      typeof errorCode === 'number' ? errorCode !== 0 : false;
+
+    return record.status === false || hasErrorCode ||
+      (typeof record.error === 'string' && record.error.trim().length > 0);
+  } catch {
+    return false;
+  }
+}
+
 function subscriptionKey(
   mode: AngelOneFeedMode,
   group: AngelOneTokenGroup,
@@ -377,12 +415,7 @@ export class AngelOneFeedService extends EventEmitter {
 
     try {
       socket = new WebSocket(SMARTAPI_STREAM_URL, {
-        headers: {
-          Authorization: `Bearer ${session.jwtToken}`,
-          'x-api-key': session.apiKey,
-          'x-client-code': session.clientCode,
-          'x-feed-token': session.feedToken,
-        },
+        headers: buildSmartApiWebSocketHeaders(session),
         handshakeTimeout: 12_000,
         perMessageDeflate: false,
       });
@@ -620,6 +653,12 @@ export class AngelOneFeedService extends EventEmitter {
         if (message.trim().toLowerCase() === 'pong') {
           managed.lastPongAt = Date.now();
           this.emit('heartbeat', { userId, receivedAt: managed.lastPongAt });
+        } else if (isSmartApiFeedRejectionMessage(message)) {
+          // Never forward raw broker text; it may contain account/request details.
+          this.emit('feedError', {
+            userId,
+            code: 'ANGELONE_FEED_SUBSCRIPTION_REJECTED',
+          });
         } else {
           this.emit('message', { userId, message });
         }
@@ -645,23 +684,42 @@ export class AngelOneFeedService extends EventEmitter {
       }
     });
 
-    socket.on('error', () => {
+    socket.on('unexpected-response', (_request, response) => {
       if (this.connections.get(userId) !== managed) return;
+
+      // Log only HTTP status metadata. Never log response headers or body.
+      console.error('[angelone-feed] WebSocket handshake rejected', {
+        statusCode: response.statusCode ?? null,
+        statusMessage: response.statusMessage ?? null,
+      });
+
+      this.emit('feedError', {
+        userId,
+        code: 'ANGELONE_FEED_HANDSHAKE_REJECTED',
+      });
+
+      response.resume();
+    });
+
+    socket.on('error', (error: Error) => {
+      if (this.connections.get(userId) !== managed) return;
+
+      // Error messages can contain sensitive request details; log only name.
+      console.error('[angelone-feed] WebSocket socket error', {
+        errorName: error.name,
+      });
 
       this.emit('feedError', {
         userId,
         code: 'ANGELONE_FEED_SOCKET_ERROR',
       });
 
-      // Invalidate this connection immediately after a socket error.
       clearInterval(managed.heartbeat);
       this.clearConnectionStabilityTimer(userId);
 
       managed.subscriptionsReady = false;
       managed.onWritesDrained = undefined;
 
-      // pendingWrites is reset by the close handler after callbacks are invalidated.
-      // Force the close lifecycle so reconnect handling can run.
       if (socket.readyState !== WebSocket.CLOSED) {
         socket.terminate();
       }

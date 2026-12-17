@@ -92,25 +92,26 @@ export function createPortfolioRouter(
 
   async function resolveHoldingPrices(
     holdings: Array<{ exchange: 'NSE' | 'BSE'; symbol: string }>,
+    userId: string,
   ) {
-    if (!marketDataService || holdings.length === 0) {
+    if (!portfolioIntelligence || holdings.length === 0) {
       return {
         feedConfigured: false,
         feedMode: 'UNCONFIGURED' as const,
         providerName: null,
         lastUpdatedAt: null,
         staleWarning: null,
-        message: 'Market data provider is not configured.',
+        message: 'Angel One portfolio market data is unavailable.',
         quotesByKey: {},
         pricesByKey: {} as Record<string, number | undefined>,
       };
     }
-    return marketDataService.getVerifiedQuotesMap(
-      holdings.map((h) => ({ exchange: h.exchange, symbol: h.symbol })),
+
+    return portfolioIntelligence.getPortfolioHoldingQuoteFeed(
+      holdings,
+      userId,
     );
   }
-
-  // ---------------------------------------------------------------------------
   // Portfolio CRUD
   // ---------------------------------------------------------------------------
 
@@ -124,7 +125,7 @@ export function createPortfolioRouter(
         portfolios.map((p) => repository.listPortfolioHoldings(p.id)),
       );
       const allHoldings = holdingsPerPortfolio.flat();
-      const feed = await resolveHoldingPrices(allHoldings);
+      const feed = await resolveHoldingPrices(allHoldings, req.auth!.userId);
 
       const enriched = portfolios.map((p, idx) => {
         const holdings = holdingsPerPortfolio[idx];
@@ -214,7 +215,7 @@ export function createPortfolioRouter(
     try {
       const portfolio = await requireOwnedPortfolio(req.params.portfolioId, req.auth!.userId);
       const holdings = await repository.listPortfolioHoldings(portfolio.id);
-      const feed = await resolveHoldingPrices(holdings);
+      const feed = await resolveHoldingPrices(holdings, req.auth!.userId);
       const summary = calculatePortfolioTrackingSummary(portfolio.id, holdings, feed.pricesByKey);
 
       const valuationReason = !feed.feedConfigured
@@ -321,7 +322,7 @@ export function createPortfolioRouter(
       try {
         const portfolio = await requireOwnedPortfolio(req.params.portfolioId, req.auth!.userId);
         const holdings = await repository.listPortfolioHoldings(portfolio.id);
-        const feed = await resolveHoldingPrices(holdings);
+        const feed = await resolveHoldingPrices(holdings, req.auth!.userId);
         const summary = calculatePortfolioTrackingSummary(portfolio.id, holdings, feed.pricesByKey);
 
         res.status(200).json(
@@ -379,7 +380,7 @@ export function createPortfolioRouter(
         });
 
         const holdings = await repository.listPortfolioHoldings(portfolio.id);
-        const feed = await resolveHoldingPrices(holdings);
+        const feed = await resolveHoldingPrices(holdings, req.auth!.userId);
         const summary = calculatePortfolioTrackingSummary(portfolio.id, holdings, feed.pricesByKey);
 
         res.status(201).json(
@@ -443,7 +444,7 @@ export function createPortfolioRouter(
         });
 
         const holdings = await repository.listPortfolioHoldings(portfolio.id);
-        const feed = await resolveHoldingPrices(holdings);
+        const feed = await resolveHoldingPrices(holdings, req.auth!.userId);
         const summary = calculatePortfolioTrackingSummary(portfolio.id, holdings, feed.pricesByKey);
 
         res.status(200).json(createSuccessResponse({ holding: updated, summary }));
@@ -477,7 +478,7 @@ export function createPortfolioRouter(
         });
 
         const holdings = await repository.listPortfolioHoldings(portfolio.id);
-        const feed = await resolveHoldingPrices(holdings);
+        const feed = await resolveHoldingPrices(holdings, req.auth!.userId);
         const summary = calculatePortfolioTrackingSummary(portfolio.id, holdings, feed.pricesByKey);
 
         res.status(200).json(
@@ -789,6 +790,7 @@ export function createPortfolioRouter(
         const intel = requireIntelligenceService();
         const report = await intel.getPortfolioPerformance({
           portfolio,
+          userId: req.auth!.userId,
           period,
           persistSnapshot: true,
         });
@@ -822,6 +824,7 @@ export function createPortfolioRouter(
         const intel = requireIntelligenceService();
         const comparison = await intel.getPortfolioBenchmarkComparison({
           portfolio,
+          userId: req.auth!.userId,
           benchmarkCode,
           period,
         });
@@ -843,6 +846,7 @@ export function createPortfolioRouter(
         const intel = requireIntelligenceService();
         const report = await intel.getPortfolioPerformance({
           portfolio,
+          userId: req.auth!.userId,
           period: '1M',
           persistSnapshot: false,
         });

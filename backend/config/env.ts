@@ -98,7 +98,6 @@ export interface AppEnvConfig {
       twelveData: boolean;
       genericVendor: boolean;
     };
-      
     providerCredentials: {
       kiteApiKey: string | null;
       kiteApiSecret: string | null;
@@ -109,7 +108,7 @@ export interface AppEnvConfig {
       twelveDataApiKey: string | null;
     };
   };
-      angelOne: {
+  angelOne: {
     credentialEncryptionKey: string | null;
     userConnectionsEnabled: boolean;
     personalLocalMode: boolean;
@@ -118,7 +117,6 @@ export interface AppEnvConfig {
     clientPublicIp: string | null;
     macAddress: string | null;
   };
-  
   rateLimit: {
     windowMs: number;
     maxRequests: number;
@@ -225,38 +223,68 @@ export interface AppEnvConfig {
   };
 }
 
-const VALID_MODES = new Set<DataFeedMode>(['LIVE', 'DELAYED', 'HISTORICAL', 'MOCK']);
+const VALID_MODES = new Set<DataFeedMode>([
+  'LIVE',
+  'DELAYED',
+  'HISTORICAL',
+  'MOCK',
+]);
 
-function parsePositiveInt(raw: string | undefined, fallback: number, min = 1, max = 1_000_000): number {
+function parsePositiveInt(
+  raw: string | undefined,
+  fallback: number,
+  min = 1,
+  max = 1_000_000,
+): number {
   if (!raw || raw.trim() === '') return fallback;
+
   const parsed = Number.parseInt(raw, 10);
+
   if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
-    throw new Error(`Invalid numeric environment value "${raw}" (expected integer between ${min} and ${max}).`);
+    throw new Error(
+      `Invalid numeric environment value "${raw}" (expected integer between ${min} and ${max}).`,
+    );
   }
+
   return parsed;
 }
 
 function parseOptionalPositiveNumber(raw: string | undefined): number | null {
   if (!raw || raw.trim() === '') return null;
+
   const parsed = Number(raw.trim());
+
   if (!Number.isFinite(parsed) || parsed <= 0) {
     throw new Error(`Invalid optional numeric environment value "${raw}".`);
   }
+
   return parsed;
 }
 
-function parseBoundedNumber(raw: string | undefined, fallback: number, min: number, max: number): number {
+function parseBoundedNumber(
+  raw: string | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
   if (!raw || raw.trim() === '') return fallback;
+
   const parsed = Number(raw.trim());
+
   if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
-    throw new Error(`Invalid numeric environment value "${raw}" (expected number between ${min} and ${max}).`);
+    throw new Error(
+      `Invalid numeric environment value "${raw}" (expected number between ${min} and ${max}).`,
+    );
   }
+
   return parsed;
 }
 
 function normalizeOptionalSecret(raw: string | undefined): string | null {
   if (!raw) return null;
+
   const trimmed = raw.trim();
+
   if (
     trimmed === '' ||
     trimmed === 'MY_GEMINI_API_KEY' ||
@@ -265,41 +293,70 @@ function normalizeOptionalSecret(raw: string | undefined): string | null {
   ) {
     return null;
   }
+
   return trimmed;
 }
 
 function parseRuntimeEnv(raw: string | undefined): RuntimeEnvironment {
-  if (raw === 'production' || raw === 'test' || raw === 'development') return raw;
+  if (
+    raw === 'production' ||
+    raw === 'test' ||
+    raw === 'development'
+  ) {
+    return raw;
+  }
+
   return 'development';
 }
 
 function parseLogLevel(raw: string | undefined): LogLevel {
-  if (raw === 'debug' || raw === 'info' || raw === 'warn' || raw === 'error') return raw;
+  if (
+    raw === 'debug' ||
+    raw === 'info' ||
+    raw === 'warn' ||
+    raw === 'error'
+  ) {
+    return raw;
+  }
+
   return 'info';
 }
 
 function parseAllowedModes(raw: string | undefined): DataFeedMode[] {
-  if (!raw || raw.trim() === '') return ['MOCK', 'HISTORICAL'];
+  if (!raw || raw.trim() === '') {
+    return ['MOCK', 'HISTORICAL'];
+  }
+
   const items = raw
     .split(',')
     .map((s) => s.trim().toUpperCase())
     .filter(Boolean);
 
-  if (items.length === 0) return ['MOCK', 'HISTORICAL'];
+  if (items.length === 0) {
+    return ['MOCK', 'HISTORICAL'];
+  }
 
   const modes: DataFeedMode[] = [];
+
   for (const item of items) {
     if (!VALID_MODES.has(item as DataFeedMode)) {
-      throw new Error(`Unsupported MARKET_DATA_ALLOWED_MODES entry: "${item}".`);
+      throw new Error(
+        `Unsupported MARKET_DATA_ALLOWED_MODES entry: "${item}".`,
+      );
     }
+
     modes.push(item as DataFeedMode);
   }
+
   return modes;
 }
 
-export function loadEnvConfig(source: Record<string, string | undefined> = process.env): AppEnvConfig {
-  
-    const angelOneCredentialEncryptionKey =
+export function loadEnvConfig(
+  source: Record<string, string | undefined> = process.env,
+): AppEnvConfig {
+  const nodeEnv = parseRuntimeEnv(source.NODE_ENV);
+
+  const angelOneCredentialEncryptionKey =
     normalizeOptionalSecret(source.ANGELONE_CREDENTIAL_ENCRYPTION_KEY);
 
   const angelOneUserConnectionsRequested =
@@ -332,6 +389,7 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
 
     try {
       const decoded = Buffer.from(key, 'base64');
+
       isBase64Key =
         decoded.length === 32 &&
         decoded.toString('base64') === key;
@@ -350,7 +408,6 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
     angelOneUserConnectionsRequested &&
     angelOneCredentialEncryptionKey,
   );
-  const nodeEnv = parseRuntimeEnv(source.NODE_ENV);
 
   if (nodeEnv === 'production' && angelOnePersonalLocalModeRequested) {
     throw new Error(
@@ -363,9 +420,14 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
   );
 
   const port = parsePositiveInt(source.PORT, 3000, 1, 65535);
-  const appUrl = normalizeOptionalSecret(source.APP_URL) ?? `http://localhost:${port}`;
+
+  const appUrl =
+    normalizeOptionalSecret(source.APP_URL) ?? `http://localhost:${port}`;
+
   const appOrigin = normalizeOptionalSecret(source.APP_ORIGIN) ?? appUrl;
+
   const corsRaw = source.CORS_ALLOWED_ORIGINS ?? appOrigin;
+
   const corsAllowedOrigins = corsRaw
     .split(',')
     .map((origin) => origin.trim())
@@ -374,48 +436,75 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
   const geminiApiKey = normalizeOptionalSecret(source.GEMINI_API_KEY);
   const databaseUrl = normalizeOptionalSecret(source.DATABASE_URL);
   const redisUrl = normalizeOptionalSecret(source.REDIS_URL);
+
   const jwtAccessSecret = normalizeOptionalSecret(source.JWT_ACCESS_SECRET);
   const jwtRefreshSecret = normalizeOptionalSecret(source.JWT_REFRESH_SECRET);
-  const effectiveAccessSecret = jwtAccessSecret ?? crypto.randomBytes(32).toString('hex');
-  const effectiveRefreshSecret = jwtRefreshSecret ?? crypto.randomBytes(32).toString('hex');
 
-  const emailProvider = source.EMAIL_PROVIDER?.trim().toLowerCase() || 'unconfigured';
+  const effectiveAccessSecret =
+    jwtAccessSecret ?? crypto.randomBytes(32).toString('hex');
+
+  const effectiveRefreshSecret =
+    jwtRefreshSecret ?? crypto.randomBytes(32).toString('hex');
+
+  const emailProvider =
+    source.EMAIL_PROVIDER?.trim().toLowerCase() || 'unconfigured';
+
   const smtpHost = normalizeOptionalSecret(source.SMTP_HOST);
   const smtpUser = normalizeOptionalSecret(source.SMTP_USER);
   const smtpPass = normalizeOptionalSecret(source.SMTP_PASS);
   const emailFrom = normalizeOptionalSecret(source.EMAIL_FROM);
+
   const emailConfigured = Boolean(
-    emailProvider !== 'unconfigured' && smtpHost && smtpUser && smtpPass && emailFrom,
+    emailProvider !== 'unconfigured' &&
+    smtpHost &&
+    smtpUser &&
+    smtpPass &&
+    emailFrom,
   );
 
   const kiteApiKey = normalizeOptionalSecret(source.KITE_API_KEY);
   const kiteApiSecret = normalizeOptionalSecret(source.KITE_API_SECRET);
   const kiteAccessToken = normalizeOptionalSecret(source.KITE_ACCESS_TOKEN);
+
   const kiteConfigured = Boolean(kiteApiKey && kiteApiSecret);
 
   const upstoxApiKey = normalizeOptionalSecret(source.UPSTOX_API_KEY);
   const upstoxApiSecret = normalizeOptionalSecret(source.UPSTOX_API_SECRET);
   const upstoxAccessToken = normalizeOptionalSecret(source.UPSTOX_ACCESS_TOKEN);
+
   const upstoxConfigured = Boolean(upstoxApiKey && upstoxApiSecret);
 
   const twelveDataApiKey = normalizeOptionalSecret(source.TWELVEDATA_API_KEY);
   const twelveDataConfigured = Boolean(twelveDataApiKey);
+
   const genericVendorApiKey = normalizeOptionalSecret(source.MARKET_DATA_API_KEY);
   const genericVendorApiSecret = normalizeOptionalSecret(source.MARKET_DATA_API_SECRET);
   const marketDataBaseUrl = normalizeOptionalSecret(source.MARKET_DATA_BASE_URL);
+
   if (marketDataBaseUrl) {
     assertSafeExternalUrl(marketDataBaseUrl, 'MARKET_DATA_BASE_URL', {
       allowLocalhost: nodeEnv !== 'production',
     });
   }
 
-  const explicitFeedModeRaw = normalizeOptionalSecret(source.MARKET_DATA_FEED_MODE)?.toUpperCase() ?? null;
-  if (explicitFeedModeRaw && !VALID_MODES.has(explicitFeedModeRaw as DataFeedMode)) {
-    throw new Error(`Unsupported MARKET_DATA_FEED_MODE: "${explicitFeedModeRaw}".`);
+  const explicitFeedModeRaw =
+    normalizeOptionalSecret(source.MARKET_DATA_FEED_MODE)?.toUpperCase() ?? null;
+
+  if (
+    explicitFeedModeRaw &&
+    !VALID_MODES.has(explicitFeedModeRaw as DataFeedMode)
+  ) {
+    throw new Error(
+      `Unsupported MARKET_DATA_FEED_MODE: "${explicitFeedModeRaw}".`,
+    );
   }
 
-  const paymentGatewayProviderRaw =
-    (source.PAYMENT_PROVIDER?.trim() || source.PAYMENT_GATEWAY_PROVIDER?.trim() || 'unconfigured').toLowerCase();
+  const paymentGatewayProviderRaw = (
+    source.PAYMENT_PROVIDER?.trim() ||
+    source.PAYMENT_GATEWAY_PROVIDER?.trim() ||
+    'unconfigured'
+  ).toLowerCase();
+
   const paymentGatewayProvider =
     paymentGatewayProviderRaw === 'razorpay' ||
     paymentGatewayProviderRaw === 'cashfree' ||
@@ -426,38 +515,62 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
   const razorpayKeyId = normalizeOptionalSecret(source.RAZORPAY_KEY_ID);
   const razorpayKeySecret = normalizeOptionalSecret(source.RAZORPAY_KEY_SECRET);
   const razorpayWebhookSecret = normalizeOptionalSecret(source.RAZORPAY_WEBHOOK_SECRET);
+
   const razorpayBaseUrl = assertSafeExternalUrl(
-    normalizeOptionalSecret(source.RAZORPAY_BASE_URL) ?? 'https://api.razorpay.com/v1',
+    normalizeOptionalSecret(source.RAZORPAY_BASE_URL) ??
+      'https://api.razorpay.com/v1',
     'RAZORPAY_BASE_URL',
     { allowLocalhost: nodeEnv !== 'production' },
   );
-  const razorpayConfigured = Boolean(razorpayKeyId && razorpayKeySecret && razorpayWebhookSecret);
+
+  const razorpayConfigured = Boolean(
+    razorpayKeyId &&
+    razorpayKeySecret &&
+    razorpayWebhookSecret,
+  );
 
   const cashfreeAppId = normalizeOptionalSecret(source.CASHFREE_APP_ID);
   const cashfreeSecretKey = normalizeOptionalSecret(source.CASHFREE_SECRET_KEY);
+
   const cashfreeWebhookSecret =
-    normalizeOptionalSecret(source.CASHFREE_WEBHOOK_SECRET) ?? cashfreeSecretKey;
+    normalizeOptionalSecret(source.CASHFREE_WEBHOOK_SECRET) ??
+    cashfreeSecretKey;
+
   const cashfreeEnv: 'sandbox' | 'production' =
-    source.CASHFREE_ENV?.trim().toLowerCase() === 'production' ? 'production' : 'sandbox';
+    source.CASHFREE_ENV?.trim().toLowerCase() === 'production'
+      ? 'production'
+      : 'sandbox';
+
   const cashfreeBaseUrl = assertSafeExternalUrl(
     normalizeOptionalSecret(source.CASHFREE_BASE_URL) ??
-      (cashfreeEnv === 'production' ? 'https://api.cashfree.com/pg' : 'https://sandbox.cashfree.com/pg'),
+      (cashfreeEnv === 'production'
+        ? 'https://api.cashfree.com/pg'
+        : 'https://sandbox.cashfree.com/pg'),
     'CASHFREE_BASE_URL',
     { allowLocalhost: nodeEnv !== 'production' },
   );
-  const cashfreeConfigured = Boolean(cashfreeAppId && cashfreeSecretKey && cashfreeWebhookSecret);
+
+  const cashfreeConfigured = Boolean(
+    cashfreeAppId &&
+    cashfreeSecretKey &&
+    cashfreeWebhookSecret,
+  );
 
   const genericPaymentPublicKey = normalizeOptionalSecret(source.PAYMENT_PUBLIC_KEY);
   const genericPaymentSecretKey = normalizeOptionalSecret(source.PAYMENT_SECRET_KEY);
   const genericPaymentWebhookSecret = normalizeOptionalSecret(source.PAYMENT_WEBHOOK_SECRET);
   const genericPaymentBaseUrl = normalizeOptionalSecret(source.PAYMENT_BASE_URL);
+
   if (genericPaymentBaseUrl) {
     assertSafeExternalUrl(genericPaymentBaseUrl, 'PAYMENT_BASE_URL', {
       allowLocalhost: nodeEnv !== 'production',
     });
   }
+
   const genericPaymentConfigured = Boolean(
-    genericPaymentPublicKey && genericPaymentSecretKey && genericPaymentWebhookSecret,
+    genericPaymentPublicKey &&
+    genericPaymentSecretKey &&
+    genericPaymentWebhookSecret,
   );
 
   const paymentGatewayConfigured =
@@ -468,30 +581,50 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
   const redisEnabledFlag = source.REDIS_ENABLED !== 'false';
   const redisConfigured = Boolean(redisUrl && redisEnabledFlag);
 
-  const whatsappProviderRaw = source.WHATSAPP_PROVIDER?.trim().toLowerCase() || 'unconfigured';
+  const whatsappProviderRaw =
+    source.WHATSAPP_PROVIDER?.trim().toLowerCase() || 'unconfigured';
+
   const whatsappProvider: 'meta-cloud' | 'unconfigured' =
     whatsappProviderRaw === 'meta-cloud' ? 'meta-cloud' : 'unconfigured';
+
   const whatsappAccessToken = normalizeOptionalSecret(source.WHATSAPP_ACCESS_TOKEN);
   const whatsappPhoneNumberId = normalizeOptionalSecret(source.WHATSAPP_PHONE_NUMBER_ID);
   const whatsappBusinessAccountId = normalizeOptionalSecret(source.WHATSAPP_BUSINESS_ACCOUNT_ID);
   const whatsappAppSecret = normalizeOptionalSecret(source.WHATSAPP_APP_SECRET);
   const whatsappWebhookVerifyToken = normalizeOptionalSecret(source.WHATSAPP_WEBHOOK_VERIFY_TOKEN);
+
   const whatsappConfigured = Boolean(
-    whatsappProvider === 'meta-cloud' && whatsappAccessToken && whatsappPhoneNumberId,
+    whatsappProvider === 'meta-cloud' &&
+    whatsappAccessToken &&
+    whatsappPhoneNumberId,
   );
+
   const phoneHashPepper =
     normalizeOptionalSecret(source.WHATSAPP_PHONE_HASH_PEPPER) ??
-    crypto.createHash('sha256').update(`phone-pepper:${effectiveRefreshSecret}`).digest('hex');
+    crypto
+      .createHash('sha256')
+      .update(`phone-pepper:${effectiveRefreshSecret}`)
+      .digest('hex');
+
   const phoneEncryptionKey =
     normalizeOptionalSecret(source.WHATSAPP_PHONE_ENCRYPTION_KEY) ??
-    crypto.createHash('sha256').update(`phone-enc:${effectiveRefreshSecret}`).digest('hex');
+    crypto
+      .createHash('sha256')
+      .update(`phone-enc:${effectiveRefreshSecret}`)
+      .digest('hex');
 
-  const parseIstHhMm = (raw: string | undefined, fallback: string): string => {
+  const parseIstHhMm = (
+    raw: string | undefined,
+    fallback: string,
+  ): string => {
     const clean = raw?.trim();
+
     if (!clean) return fallback;
+
     if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(clean)) {
       throw new Error(`Invalid IST HH:MM schedule time "${clean}".`);
     }
+
     return clean;
   };
 
@@ -502,19 +635,24 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
     appOrigin,
     corsAllowedOrigins,
     logLevel: parseLogLevel(source.LOG_LEVEL),
+
     gemini: {
       configured: Boolean(geminiApiKey),
       apiKey: geminiApiKey,
       defaultModel: source.GEMINI_MODEL_DEFAULT?.trim() || 'gemini-4-hydrogen',
     },
+
     ai: {
       provider:
         source.AI_PROVIDER?.trim().toLowerCase() ||
         (geminiApiKey ? 'google-genai' : 'unconfigured'),
+
       configured: Boolean(
-        (source.AI_PROVIDER?.trim().toLowerCase() || 'google-genai') === 'google-genai' &&
-          geminiApiKey,
+        (source.AI_PROVIDER?.trim().toLowerCase() || 'google-genai') ===
+          'google-genai' &&
+        geminiApiKey,
       ),
+
       defaultModel: source.GEMINI_MODEL_DEFAULT?.trim() || 'gemini-4-hydrogen',
       timeoutMs: parsePositiveInt(source.AI_TIMEOUT_MS, 20_000, 1000, 120_000),
       maxRetries: parsePositiveInt(source.AI_MAX_RETRIES, 2, 0, 5),
@@ -526,16 +664,19 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
       freeHistoryLimit: parsePositiveInt(source.AI_FREE_HISTORY_LIMIT, 10, 1, 200),
       paidHistoryLimit: parsePositiveInt(source.AI_PAID_HISTORY_LIMIT, 200, 1, 5000),
     },
+
     news: {
       provider: source.NEWS_PROVIDER?.trim().toLowerCase() || 'unconfigured',
       configured: false,
     },
+
     database: {
       configured: Boolean(databaseUrl),
       url: databaseUrl,
       poolMax: parsePositiveInt(source.DB_POOL_MAX, 10, 1, 100),
       sslMode: source.DB_SSL_MODE?.trim() || 'prefer',
     },
+
     redis: {
       configured: redisConfigured,
       enabled: redisEnabledFlag,
@@ -544,6 +685,7 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
       defaultTtlSeconds: parsePositiveInt(source.REDIS_DEFAULT_TTL_SECONDS, 60, 5, 86_400),
       keyPrefix: source.REDIS_KEY_PREFIX?.trim() || 'tradesmart:',
     },
+
     auth: {
       configured: Boolean(jwtAccessSecret && jwtRefreshSecret),
       jwtAccessSecret,
@@ -554,6 +696,7 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
       refreshTtlSeconds: parsePositiveInt(source.JWT_REFRESH_TTL_SECONDS, 604800, 300, 2_592_000),
       cookieDomain: normalizeOptionalSecret(source.AUTH_COOKIE_DOMAIN),
     },
+
     email: {
       provider: emailProvider,
       configured: emailConfigured,
@@ -563,19 +706,23 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
       smtpUser,
       smtpPass,
     },
+
     marketData: {
       activeProviderId:
         source.MARKET_DATA_PROVIDER?.trim() ||
         source.MARKET_DATA_ACTIVE_PROVIDER?.trim() ||
         (nodeEnv === 'production' ? 'unconfigured' : 'mock-deterministic'),
+
       allowedModes: parseAllowedModes(source.MARKET_DATA_ALLOWED_MODES),
       explicitFeedMode: (explicitFeedModeRaw as DataFeedMode | null) ?? null,
+
       cacheTtlSeconds: parsePositiveInt(
         source.MARKET_DATA_CACHE_TTL ?? source.MARKET_DATA_CACHE_TTL_SECONDS,
         60,
         1,
         86400,
       ),
+
       timeoutMs: parsePositiveInt(source.MARKET_DATA_TIMEOUT_MS, 8000, 500, 60_000),
       rateLimitPerMinute: parsePositiveInt(source.MARKET_DATA_RATE_LIMIT, 55, 1, 10_000),
       freshThresholdSeconds: parsePositiveInt(source.MARKET_DATA_FRESH_THRESHOLD_SECONDS, 60, 5, 86400),
@@ -587,14 +734,26 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
       nseHolidaysRaw: normalizeOptionalSecret(source.MARKET_DATA_NSE_HOLIDAYS),
       bseHolidaysRaw: normalizeOptionalSecret(source.MARKET_DATA_BSE_HOLIDAYS),
       specialSessionsRaw: normalizeOptionalSecret(source.MARKET_DATA_SPECIAL_SESSIONS),
+
       credentialsConfigured: {
         kite: kiteConfigured,
         kiteAccessToken: Boolean(kiteApiKey && kiteAccessToken),
         upstox: upstoxConfigured,
         upstoxAccessToken: Boolean(upstoxAccessToken),
-        twelveData: twelveDataConfigured || Boolean(genericVendorApiKey && (source.MARKET_DATA_PROVIDER?.trim() === 'twelvedata-delayed' || source.MARKET_DATA_ACTIVE_PROVIDER?.trim() === 'twelvedata-delayed')),
+
+        twelveData:
+          twelveDataConfigured ||
+          Boolean(
+            genericVendorApiKey &&
+            (
+              source.MARKET_DATA_PROVIDER?.trim() === 'twelvedata-delayed' ||
+              source.MARKET_DATA_ACTIVE_PROVIDER?.trim() === 'twelvedata-delayed'
+            ),
+          ),
+
         genericVendor: Boolean(genericVendorApiKey),
       },
+
       providerCredentials: {
         kiteApiKey,
         kiteApiSecret,
@@ -604,8 +763,9 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
         upstoxAccessToken,
         twelveDataApiKey,
       },
-        },
-        angelOne: {
+    },
+
+    angelOne: {
       credentialEncryptionKey: angelOneCredentialEncryptionKey,
       userConnectionsEnabled: angelOneUserConnectionsEnabled,
       personalLocalMode: angelOnePersonalLocalMode,
@@ -614,40 +774,50 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
       clientPublicIp: angelOneClientPublicIp,
       macAddress: angelOneMacAddress,
     },
+
     rateLimit: {
       windowMs: parsePositiveInt(source.RATE_LIMIT_WINDOW_MS, 60_000, 1000, 3_600_000),
       maxRequests: parsePositiveInt(source.RATE_LIMIT_MAX_REQUESTS, 120, 1, 100_000),
     },
+
     subscription: {
       currency: 'INR',
       paidMonthlyPriceInr: parseOptionalPositiveNumber(source.SUBSCRIPTION_PAID_MONTHLY_INR),
       paidAnnualPriceInr: parseOptionalPositiveNumber(source.SUBSCRIPTION_PAID_ANNUAL_INR),
+
       limits: {
         freeMaxWatchlists: parsePositiveInt(source.SUBSCRIPTION_FREE_MAX_WATCHLISTS, 2, 1, 100),
+
         freeMaxSymbolsPerWatchlist: parsePositiveInt(
           source.SUBSCRIPTION_FREE_MAX_SYMBOLS_PER_WATCHLIST,
           10,
           1,
           500,
         ),
+
         freeMaxAlerts: parsePositiveInt(source.SUBSCRIPTION_FREE_MAX_ALERTS, 3, 1, 100),
         paidMaxWatchlists: parsePositiveInt(source.SUBSCRIPTION_PAID_MAX_WATCHLISTS, 25, 1, 500),
+
         paidMaxSymbolsPerWatchlist: parsePositiveInt(
           source.SUBSCRIPTION_PAID_MAX_SYMBOLS_PER_WATCHLIST,
           100,
           1,
           2000,
         ),
+
         paidMaxAlerts: parsePositiveInt(source.SUBSCRIPTION_PAID_MAX_ALERTS, 100, 1, 2000),
       },
+
       paymentGatewayProvider,
       paymentGatewayConfigured,
+
       razorpay: {
         keyId: razorpayKeyId,
         keySecret: razorpayKeySecret,
         webhookSecret: razorpayWebhookSecret,
         baseUrl: razorpayBaseUrl,
       },
+
       cashfree: {
         appId: cashfreeAppId,
         secretKey: cashfreeSecretKey,
@@ -655,6 +825,7 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
         baseUrl: cashfreeBaseUrl,
         env: cashfreeEnv,
       },
+
       generic: {
         publicKey: genericPaymentPublicKey,
         secretKey: genericPaymentSecretKey,
@@ -662,12 +833,18 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
         baseUrl: genericPaymentBaseUrl,
       },
     },
+
     compliance: {
-      gateEnabled: source.COMPLIANCE_GATE_ENABLED === 'true',
+      // Reflect the actual configured flag. Production validation below fails closed
+      // when this is false or unset; do not mask an unsafe production setting here.
+      gateEnabled:
+        source.COMPLIANCE_GATE_ENABLED?.trim().toLowerCase() === 'true',
+
       legalReviewCompleted: source.LEGAL_REVIEW_COMPLETED === 'true',
       marketDataLicenseVerified: source.MARKET_DATA_LICENSE_VERIFIED === 'true',
       applicableRegistrationVerified: source.APPLICABLE_REGISTRATION_VERIFIED === 'true',
       dataRetentionDays: parsePositiveInt(source.DATA_RETENTION_DAYS, 365, 30, 3650),
+
       grievanceOfficer: {
         name: normalizeOptionalSecret(source.GRIEVANCE_OFFICER_NAME),
         email: normalizeOptionalSecret(source.GRIEVANCE_OFFICER_EMAIL),
@@ -675,6 +852,7 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
         address: normalizeOptionalSecret(source.GRIEVANCE_OFFICER_ADDRESS),
       },
     },
+
     risk: {
       volLowMaxPct: parseBoundedNumber(source.RISK_VOL_LOW_MAX, 15, 1, 100),
       volModerateMaxPct: parseBoundedNumber(source.RISK_VOL_MODERATE_MAX, 30, 2, 150),
@@ -686,6 +864,7 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
       paidHistoryLimit: parsePositiveInt(source.RISK_PAID_HISTORY_LIMIT, 200, 1, 2000),
       cacheTtlSeconds: parsePositiveInt(source.RISK_CACHE_TTL_SECONDS, 300, 15, 86_400),
     },
+
     portfolio: {
       freeMaxPortfolios: parsePositiveInt(source.PORTFOLIO_FREE_MAX_PORTFOLIOS, 1, 1, 50),
       paidMaxPortfolios: parsePositiveInt(source.PORTFOLIO_PAID_MAX_PORTFOLIOS, 10, 1, 200),
@@ -695,6 +874,7 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
       paidMaxAlerts: parsePositiveInt(source.PORTFOLIO_PAID_MAX_ALERTS, 50, 1, 500),
       cacheTtlSeconds: parsePositiveInt(source.PORTFOLIO_CACHE_TTL_SECONDS, 60, 5, 3600),
     },
+
     reports: {
       cacheTtlSeconds: parsePositiveInt(source.REPORT_CACHE_TTL_SECONDS, 300, 15, 86_400),
       freeHistoryLimit: parsePositiveInt(source.REPORT_FREE_HISTORY_LIMIT, 5, 1, 100),
@@ -708,6 +888,7 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
       weeklyTimeIst: parseIstHhMm(source.REPORT_WEEKLY_TIME_IST, '16:15'),
       maxJobRetries: parsePositiveInt(source.REPORT_SCHEDULER_MAX_RETRIES, 3, 1, 10),
     },
+
     whatsapp: {
       provider: whatsappProvider,
       configured: whatsappConfigured,
@@ -724,8 +905,10 @@ export function loadEnvConfig(source: Record<string, string | undefined> = proce
       phoneHashPepper,
       phoneEncryptionKey,
     },
+
     notifications: {
       retentionDays: parsePositiveInt(source.NOTIFICATION_RETENTION_DAYS, 90, 7, 3650),
+
       webhookReplayWindowSeconds: parsePositiveInt(
         source.WHATSAPP_WEBHOOK_REPLAY_WINDOW_SECONDS,
         300,
@@ -743,19 +926,29 @@ export function getSafeConfigSummary(config: AppEnvConfig) {
   return {
     nodeEnv: config.nodeEnv,
     port: config.port,
+
     services: {
-      geminiAi: { configured: config.gemini.configured, defaultModel: config.gemini.defaultModel },
+      geminiAi: {
+        configured: config.gemini.configured,
+        defaultModel: config.gemini.defaultModel,
+      },
+
       aiIntelligence: {
         provider: config.ai.provider,
         configured: config.ai.configured,
         defaultModel: config.ai.defaultModel,
         timeoutMs: config.ai.timeoutMs,
       },
+
       newsIntelligence: {
         provider: config.news.provider,
         configured: config.news.configured,
       },
-      postgresql: { configured: config.database.configured },
+
+      postgresql: {
+        configured: config.database.configured,
+      },
+
       redisCache: {
         configured: config.redis.configured,
         enabled: config.redis.enabled,
@@ -763,15 +956,25 @@ export function getSafeConfigSummary(config: AppEnvConfig) {
         defaultTtlSeconds: config.redis.defaultTtlSeconds,
         fallback: 'in-memory-ttl',
       },
-      authentication: { configured: config.auth.configured },
-      emailDelivery: { provider: config.email.provider, configured: config.email.configured },
+
+      authentication: {
+        configured: config.auth.configured,
+      },
+
+      emailDelivery: {
+        provider: config.email.provider,
+        configured: config.email.configured,
+      },
+
       subscriptionBilling: {
         provider: config.subscription.paymentGatewayProvider,
         configured: config.subscription.paymentGatewayConfigured,
+
         pricingConfigured:
           config.subscription.paidMonthlyPriceInr !== null ||
           config.subscription.paidAnnualPriceInr !== null,
       },
+
       complianceGate: {
         enabled: config.compliance.gateEnabled,
         legalReviewCompleted: config.compliance.legalReviewCompleted,
@@ -780,6 +983,7 @@ export function getSafeConfigSummary(config: AppEnvConfig) {
         dataRetentionDays: config.compliance.dataRetentionDays,
       },
     },
+
     marketData: {
       activeProviderId: config.marketData.activeProviderId,
       allowedModes: config.marketData.allowedModes,
@@ -788,19 +992,23 @@ export function getSafeConfigSummary(config: AppEnvConfig) {
       rateLimitPerMinute: config.marketData.rateLimitPerMinute,
       brokerAdaptersConfigured: config.marketData.credentialsConfigured,
     },
-        angelOne: {
+
+    angelOne: {
       configured: Boolean(config.angelOne.credentialEncryptionKey),
       userConnectionsEnabled: config.angelOne.userConnectionsEnabled,
       personalLocalMode: config.angelOne.personalLocalMode,
       commercialApprovalConfirmed:
         config.angelOne.commercialApprovalConfirmed,
+
       networkIdentityConfigured: Boolean(
         config.angelOne.clientLocalIp &&
         config.angelOne.clientPublicIp &&
         config.angelOne.macAddress,
       ),
+
       privatePerUserConnections: true,
     },
+
     riskEngine: {
       volLowMaxPct: config.risk.volLowMaxPct,
       volModerateMaxPct: config.risk.volModerateMaxPct,
@@ -809,6 +1017,7 @@ export function getSafeConfigSummary(config: AppEnvConfig) {
       scenarioMinPct: config.risk.scenarioMinPct,
       scenarioMaxPct: config.risk.scenarioMaxPct,
     },
+
     portfolioEngine: {
       freeMaxPortfolios: config.portfolio.freeMaxPortfolios,
       paidMaxPortfolios: config.portfolio.paidMaxPortfolios,
@@ -817,6 +1026,7 @@ export function getSafeConfigSummary(config: AppEnvConfig) {
       freeMaxAlerts: config.portfolio.freeMaxAlerts,
       paidMaxAlerts: config.portfolio.paidMaxAlerts,
     },
+
     reportsAndNotifications: {
       schedulerEnabled: config.reports.schedulerEnabled,
       preMarketTimeIst: config.reports.preMarketTimeIst,
@@ -841,61 +1051,102 @@ export interface ProductionConfigValidationResult {
  * Validates mandatory security and infrastructure configuration required for production startup.
  * Fails safely when critical production secrets or constraints are missing or insecure.
  */
-export function validateProductionConfig(config: AppEnvConfig): ProductionConfigValidationResult {
+export function validateProductionConfig(
+  config: AppEnvConfig,
+): ProductionConfigValidationResult {
   const errors: string[] = [];
   const warnings: string[] = [];
 
   if (!config.auth.jwtAccessSecret || config.auth.jwtAccessSecret.length < 32) {
-    errors.push('JWT_ACCESS_SECRET must be explicitly configured with at least 32 characters in production.');
+    errors.push(
+      'JWT_ACCESS_SECRET must be explicitly configured with at least 32 characters in production.',
+    );
   }
+
   if (!config.auth.jwtRefreshSecret || config.auth.jwtRefreshSecret.length < 32) {
-    errors.push('JWT_REFRESH_SECRET must be explicitly configured with at least 32 characters in production.');
+    errors.push(
+      'JWT_REFRESH_SECRET must be explicitly configured with at least 32 characters in production.',
+    );
   }
+
   if (
     config.auth.jwtAccessSecret &&
     config.auth.jwtRefreshSecret &&
     config.auth.jwtAccessSecret === config.auth.jwtRefreshSecret
   ) {
-    errors.push('JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct values.');
+    errors.push(
+      'JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct values.',
+    );
   }
-  if (!config.database.configured || !config.database.url) {
-    errors.push('DATABASE_URL is mandatory in production so user data and sessions persist durably.');
-  }
-  if (config.corsAllowedOrigins.some((o) => o === '*' || o.includes('*'))) {
-    errors.push('CORS_ALLOWED_ORIGINS must not contain wildcard (*) entries in production.');
-  }
-  if (
-  config.marketData.allowMockEndpoints ||
-  config.marketData.activeProviderId === 'mock-deterministic'
-) {
-  errors.push(
-    'Mock market data provider cannot be enabled on production endpoints (MARKET_DATA_ALLOW_MOCK_ENDPOINTS must be false).',
-  );
-}
 
-if (
-  config.marketData.activeProviderId === 'unconfigured' ||
-  !config.compliance.marketDataLicenseVerified
-) {
-  errors.push(
-    'A configured market data provider with verified commercial redistribution licensing is required for production.',
-  );
-}
-  if (config.subscription.paymentGatewayProvider !== 'unconfigured' && !config.subscription.paymentGatewayConfigured) {
-    errors.push(`PAYMENT_PROVIDER="${config.subscription.paymentGatewayProvider}" is selected, but its API keys/webhook secret are incomplete.`);
+  if (!config.database.configured || !config.database.url) {
+    errors.push(
+      'DATABASE_URL is mandatory in production so user data and sessions persist durably.',
+    );
+  }
+
+  if (config.corsAllowedOrigins.some((o) => o === '*' || o.includes('*'))) {
+    errors.push(
+      'CORS_ALLOWED_ORIGINS must not contain wildcard (*) entries in production.',
+    );
+  }
+
+  if (
+    config.marketData.allowMockEndpoints ||
+    config.marketData.activeProviderId === 'mock-deterministic'
+  ) {
+    errors.push(
+      'Mock market data provider cannot be enabled on production endpoints (MARKET_DATA_ALLOW_MOCK_ENDPOINTS must be false).',
+    );
+  }
+
+  if (
+    config.marketData.activeProviderId === 'unconfigured' ||
+    !config.compliance.marketDataLicenseVerified
+  ) {
+    errors.push(
+      'A configured market data provider with verified commercial redistribution licensing is required for production.',
+    );
+  }
+
+  if (
+    config.subscription.paymentGatewayProvider !== 'unconfigured' &&
+    !config.subscription.paymentGatewayConfigured
+  ) {
+    errors.push(
+      `PAYMENT_PROVIDER="${config.subscription.paymentGatewayProvider}" is selected, but its API keys/webhook secret are incomplete.`,
+    );
   }
 
   if (!config.redis.configured) {
-    warnings.push('REDIS_URL is not configured; distributed cache and rate limiting fall back to single-instance memory.');
+    warnings.push(
+      'REDIS_URL is not configured; distributed cache and rate limiting fall back to single-instance memory.',
+    );
   }
+
   if (!config.compliance.gateEnabled) {
-    errors.push('COMPLIANCE_GATE_ENABLED must be true in production; regulatory verification gating cannot be disabled.');
+    errors.push(
+      'COMPLIANCE_GATE_ENABLED must be true in production; regulatory verification gating cannot be disabled.',
+    );
   }
-  if (config.appOrigin.startsWith('http://') && !config.appOrigin.includes('localhost') && !config.appOrigin.includes('127.0.0.1')) {
-    warnings.push('APP_ORIGIN uses http:// in production; HTTPS TLS termination is strongly recommended.');
+
+  if (
+    config.appOrigin.startsWith('http://') &&
+    !config.appOrigin.includes('localhost') &&
+    !config.appOrigin.includes('127.0.0.1')
+  ) {
+    warnings.push(
+      'APP_ORIGIN uses http:// in production; HTTPS TLS termination is strongly recommended.',
+    );
   }
-  if (!config.compliance.grievanceOfficer.name || !config.compliance.grievanceOfficer.email) {
-    warnings.push('GRIEVANCE_OFFICER_NAME and GRIEVANCE_OFFICER_EMAIL should be configured before public launch.');
+
+  if (
+    !config.compliance.grievanceOfficer.name ||
+    !config.compliance.grievanceOfficer.email
+  ) {
+    warnings.push(
+      'GRIEVANCE_OFFICER_NAME and GRIEVANCE_OFFICER_EMAIL should be configured before public launch.',
+    );
   }
 
   return {
@@ -907,12 +1158,14 @@ if (
 
 export function assertProductionStartupConfig(config: AppEnvConfig): void {
   const result = validateProductionConfig(config);
+
   for (const warning of result.warnings) {
     console.warn(`[Production Config Warning] ${warning}`);
   }
+
   if (!result.valid) {
-    throw new Error(`Invalid production configuration:\n- ${result.errors.join('\n- ')}`);
+    throw new Error(
+      `Invalid production configuration:\n- ${result.errors.join('\n- ')}`,
+    );
   }
 }
-
-

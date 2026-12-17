@@ -34,8 +34,11 @@ import {
   fetchMarketOverview,
   fetchNotificationsInboxApi,
   markNotificationReadApi,
+  searchAngelOneInstruments,
+  fetchAngelOneMarketStatus,
+  fetchAngelOneQuotes,
 } from '../../services/apiClient';
-import type { MarketOverviewResponseDto, SubscriptionTier } from '../../types/foundation';
+import type { AngelOneInstrumentDto, MarketOverviewResponseDto, SubscriptionTier } from '../../types/foundation';
 import { formatInrAmount } from '../../utils/dashboardModel';
 import { evaluateIndianMarketStatus, formatIstTimestamp } from '../../utils/marketStatus';
 import { Dropdown } from '../ui/Dropdown';
@@ -154,6 +157,161 @@ export function AppShell({
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationEntry[]>(INITIAL_NOTIFICATIONS);
   const [marketOverview, setMarketOverview] = useState<MarketOverviewResponseDto | null>(null);
+  const [angelOneTickerItems, setAngelOneTickerItems] = useState<MarketTickerItem[]>([]);
+  const [angelOneTickerError, setAngelOneTickerError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setAngelOneTickerItems([]);
+      setAngelOneTickerError(null);
+      return;
+    }
+
+    let disposed = false;
+    let quoteTimer: ReturnType<typeof setInterval> | undefined;
+    let resolvedTokens: {
+      NSE: string[];
+      BSE: string[];
+    } | null = null;
+
+    const resolveIndexTokens = async (token: string) => {
+      const [niftyResult, sensexResult, bankResult] = await Promise.all([
+        searchAngelOneInstruments(token, { query: 'NIFTY', exchange: 'NSE', limit: 100 }),
+        searchAngelOneInstruments(token, { query: 'SENSEX', exchange: 'BSE', limit: 100 }),
+        searchAngelOneInstruments(token, { query: 'BANKNIFTY', exchange: 'NSE', limit: 100 }),
+      ]);
+
+      const isIndex = (item: AngelOneInstrumentDto) =>
+        (item.instrumenttype ?? '').toUpperCase() === 'AMXIDX';
+
+      const nifty = niftyResult.instruments.find((item) => {
+        if (!isIndex(item)) return false;
+        const symbol = item.symbol.toUpperCase();
+        const name = (item.name ?? '').toUpperCase();
+        return !symbol.includes('BANK') &&
+          (name.includes('NIFTY 50') || symbol === 'NIFTY 26000');
+      });
+
+      const sensex = sensexResult.instruments.find((item) =>
+        isIndex(item) &&
+        (item.symbol.toUpperCase().includes('SENSEX') ||
+          (item.name ?? '').toUpperCase().includes('SENSEX')),
+      );
+
+      const bankNifty = bankResult.instruments.find((item) =>
+        isIndex(item) &&
+        (item.symbol.toUpperCase().includes('BANKNIFTY') ||
+          (item.name ?? '').toUpperCase().includes('BANK NIFTY')),
+      );
+
+      if (!nifty || !sensex || !bankNifty) {
+        throw new Error('One or more index instruments could not be resolved from Angel One master.');
+      }
+
+      return {
+        NSE: [nifty.token, bankNifty.token],
+        BSE: [sensex.token],
+      };
+    };
+
+    const refreshAngelOneQuotes = async () => {
+      try {
+        const items = await executeWithAuth(async (token) => {
+          if (!resolvedTokens) {
+            const status = await fetchAngelOneMarketStatus(token);
+            if (!status.connected || !status.session) {
+              setAngelOneTickerError('Broker session is not connected.');
+              return [];
+            }
+
+            resolvedTokens = await resolveIndexTokens(token);
+          }
+
+          const response = await fetchAngelOneQuotes(token, {
+            mode: 'FULL',
+            exchangeTokens: resolvedTokens,
+          });
+
+          const payload = response.data as {
+            fetched?: Array<Record<string, unknown>>;
+          } | null;
+
+          const fetched = Array.isArray(payload?.fetched) ? payload.fetched : [];
+
+          const definitions = [
+            { id: 'nifty50', exchange: 'NSE', symbol: 'NIFTY 50', token: resolvedTokens!.NSE[0] },
+            { id: 'sensex', exchange: 'BSE', symbol: 'SENSEX', token: resolvedTokens!.BSE[0] },
+            { id: 'banknifty', exchange: 'NSE', symbol: 'BANK NIFTY', token: resolvedTokens!.NSE[1] },
+          ];
+
+          return definitions.flatMap((definition) => {
+            const quote = fetched.find(
+              (row) => String(row.symbolToken ?? '') === definition.token,
+            );
+
+            if (!quote) return [];
+
+            const ltp = Number(quote.ltp);
+            const pct = Number(quote.percentChange);
+
+            if (!Number.isFinite(ltp) || ltp <= 0) return [];
+
+            const validPct = Number.isFinite(pct) ? pct : null;
+
+            return [{
+              id: definition.id,
+              exchange: definition.exchange as 'NSE' | 'BSE',
+              symbol: definition.symbol,
+              priceText: formatInrAmount(ltp),
+              changeText: validPct === null
+                ? '—%'
+                : `${validPct > 0 ? '+' : ''}${validPct.toFixed(2)}%`,
+              direction: validPct === null
+                ? 'neutral' as const
+                : validPct > 0
+                  ? 'positive' as const
+                  : validPct < 0
+                    ? 'negative' as const
+                    : 'neutral' as const,
+              feedNote: 'Angel One · REST Quote',
+            }];
+          });
+        });
+
+        if (!disposed) {
+          setAngelOneTickerError(null);
+
+          if (items.length > 0) {
+            setAngelOneTickerItems(items);
+          } else {
+            setAngelOneTickerError(
+              'Angel One returned no matching index quotes. Check instrument tokens and quote response.',
+            );
+          }
+        }
+      } catch (error) {
+        if (!disposed) {
+          const message =
+            error instanceof Error
+              ? error.message.slice(0, 140)
+              : 'Unknown Angel One market-data error';
+
+          setAngelOneTickerError(message);
+        }
+        // Keep the last verified quote; never replace it with mock data.
+      }
+    };
+
+    void refreshAngelOneQuotes();
+    quoteTimer = setInterval(() => {
+      void refreshAngelOneQuotes();
+    }, 15_000);
+
+    return () => {
+      disposed = true;
+      if (quoteTimer) clearInterval(quoteTimer);
+    };
+  }, [isAuthenticated, executeWithAuth]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -209,24 +367,27 @@ export function AppShell({
   const fallbackClock = evaluateIndianMarketStatus(new Date(), false, null);
 
   const tickerItems: MarketTickerItem[] =
-    marketOverview && marketOverview.feed.configured && marketOverview.indices.length > 0
-      ? marketOverview.indices.map((idx) => {
-          const pct = idx.changePercent;
-          const direction: MarketDirection =
-            pct === null ? 'neutral' : pct > 0 ? 'positive' : pct < 0 ? 'negative' : 'neutral';
-          return {
-            id: idx.indexId,
-            exchange: idx.exchange,
-            symbol: idx.name,
-            priceText: formatInrAmount(idx.lastPrice),
-            changeText: pct === null ? '—%' : `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`,
-            direction,
-            feedNote: idx.provenance.feedMode,
-          };
-        })
-      : UNCONFIGURED_BENCHMARK_ITEMS;
+    angelOneTickerItems.length > 0
+      ? angelOneTickerItems
+      : marketOverview && marketOverview.feed.configured && marketOverview.indices.length > 0
+        ? marketOverview.indices.map((idx) => {
+            const pct = idx.changePercent;
+            const direction: MarketDirection =
+              pct === null ? 'neutral' : pct > 0 ? 'positive' : pct < 0 ? 'negative' : 'neutral';
+            return {
+              id: idx.indexId,
+              exchange: idx.exchange,
+              symbol: idx.name,
+              priceText: formatInrAmount(idx.lastPrice),
+              changeText: pct === null ? '—%' : `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`,
+              direction,
+              feedNote: idx.provenance.feedMode,
+            };
+          })
+        : UNCONFIGURED_BENCHMARK_ITEMS;
 
   const badgeState = (() => {
+    if (angelOneTickerItems.length > 0) return 'delayed' as const;
     if (!marketOverview || !marketOverview.feed.configured) return 'awaiting_feed' as const;
     if (marketOverview.feed.feedMode === 'LIVE' && marketOverview.feed.freshness === 'FRESH') {
       return 'live_licensed' as const;
@@ -235,10 +396,14 @@ export function AppShell({
   })();
 
   const sessionLabel = marketOverview?.session.nse.sessionLabel ?? fallbackClock.sessionLabel;
-  const feedBadgeLabel = !marketOverview || !marketOverview.feed.configured
-    ? `${sessionLabel} · Feed Unconfigured`
-    : `${sessionLabel} · ${marketOverview.feed.feedMode}`;
-
+  const feedBadgeLabel =
+    angelOneTickerItems.length > 0
+      ? `${sessionLabel} · Angel One Quote`
+      : angelOneTickerError
+        ? `${sessionLabel} · Angel One Error: ${angelOneTickerError}`
+        : !marketOverview || !marketOverview.feed.configured
+          ? `${sessionLabel} · Feed Unconfigured`
+          : `${sessionLabel} · ${marketOverview.feed.feedMode}`;
   const handleNavClick = (route: NavRouteId) => {
     onNavigate(route);
     setMobileDrawerOpen(false);
@@ -621,3 +786,6 @@ export function AppShell({
     </div>
   );
 }
+
+
+

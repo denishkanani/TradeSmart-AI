@@ -28,6 +28,8 @@ import type { MarketDataProvider } from './providers/market_data/types';
 import type { WhatsAppProvider } from './providers/whatsapp/whatsapp.provider';
 import { createApiV1Router } from './routes';
 import { shutdownAngelOneRuntime } from './services/angelone/angelone-runtime';
+import { AngelOneSessionService } from './services/angelone/angelone-session.service';
+import { AngelOneMarketDataService } from './services/angelone/angelone-market-data.service';
 import { type RequestWithRawBody } from './routes/notifications.routes';
 import { AiIntelligenceService } from './services/ai/ai.service';
 import type { AiProvider, NewsProvider } from './services/ai/ai.types';
@@ -132,11 +134,19 @@ export function createBackendApp(
     newsProvider: deps.newsProvider,
   });
   const riskService = new RiskAnalysisService(env, marketService, repository, aiService);
+  const angelOneSessionService = new AngelOneSessionService(env);
+  const angelOneMarketDataService = new AngelOneMarketDataService(
+    env,
+    angelOneSessionService,
+  );
   const portfolioIntelligenceService = new PortfolioIntelligenceService(
     repository,
     marketService,
     aiService,
     env.portfolio.cacheTtlSeconds,
+    angelOneMarketDataService,
+    angelOneSessionService,
+    env.nodeEnv === 'test',
   );
   const notificationService = new NotificationService(env, repository, {
     whatsAppProvider: deps.whatsAppProvider,
@@ -228,6 +238,8 @@ export function createBackendApp(
       repository,
       authService,
       marketDataService: marketService,
+      angelOneSessionService,
+      angelOneMarketDataService,
       screenerService,
       aiService,
       riskService,

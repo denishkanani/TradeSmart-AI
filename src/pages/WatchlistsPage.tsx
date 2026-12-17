@@ -18,6 +18,8 @@ import {
   createWatchlist,
   deleteWatchlist,
   fetchWatchlists,
+  fetchAngelOneQuotes,
+  fetchAngelOneSession,
   removeWatchlistSymbol,
   renameWatchlist,
   updateWatchlistItemNotesApi,
@@ -76,6 +78,11 @@ export function WatchlistsPage({
     receivedAt: string;
   }>>({});
   const [liveFeedStatus, setLiveFeedStatus] = useState('DISCONNECTED');
+  const [angelOneRestQuotes, setAngelOneRestQuotes] = useState<Record<string, {
+    lastPrice: number;
+    changePercent: number | null;
+    receivedAt: string;
+  }>>({});
   const [liveFeedErrorCode, setLiveFeedErrorCode] = useState<string | null>(null);
   const [liveReconnectInfo, setLiveReconnectInfo] = useState<{
     attempt: number;
@@ -187,6 +194,7 @@ export function WatchlistsPage({
   useEffect(() => {
     if (!isAuthenticated) {
       setLiveQuotes({});
+      setAngelOneRestQuotes({});
       setLiveFeedStatus('DISCONNECTED');
       return;
     }
@@ -200,6 +208,7 @@ export function WatchlistsPage({
     const startLiveFeed = async () => {
       try {
         setLiveQuotes({});
+        setAngelOneRestQuotes({});
         const uniqueItems = new Map<string, {
           exchange: ExchangeCode;
           symbol: string;
@@ -272,6 +281,88 @@ export function WatchlistsPage({
 
         if (controller.signal.aborted) return;
 
+        // Load initial Angel One REST prices. These remain DELAYED/REST
+        // until an actual WebSocket tick arrives.
+        const restQuoteUpdates: typeof angelOneRestQuotes = {};
+
+        const numericValue = (value: unknown): number | null => {
+          if (value === null || value === undefined || value === '') return null;
+          const parsed = Number(value);
+          return Number.isFinite(parsed) ? parsed : null;
+        };
+
+        for (const [exchangeType, tokens] of exchangeTokens.entries()) {
+          if (controller.signal.aborted) return;
+
+          const exchange = exchangeType === 1 ? 'NSE' : 'BSE';
+          const tokenList = [...tokens];
+
+          if (tokenList.length === 0) continue;
+
+          const quoteResponse = await executeWithAuth((token) =>
+            fetchAngelOneQuotes(token, {
+              mode: 'FULL',
+              exchangeTokens: {
+                [exchange]: tokenList,
+              },
+            }, controller.signal),
+          );
+
+          if (controller.signal.aborted) return;
+
+          const payload = quoteResponse.data as Record<string, unknown> | null;
+          if (!payload || typeof payload !== 'object') continue;
+
+          const containers = [
+            payload,
+            payload.data,
+            payload.response,
+            payload.result,
+          ].filter(
+            (value): value is Record<string, unknown> =>
+              Boolean(value) && typeof value === 'object' && !Array.isArray(value),
+          );
+
+          const rows: Record<string, unknown>[] = [];
+
+          for (const container of containers) {
+            if (Array.isArray(container.fetched)) {
+              rows.push(
+                ...container.fetched.filter(
+                  (row): row is Record<string, unknown> =>
+                    Boolean(row) && typeof row === 'object' && !Array.isArray(row),
+                ),
+              );
+            }
+          }
+
+          for (const row of rows) {
+            const token = String(row.symbolToken ?? row.token ?? '');
+            const key = tokenToWatchlistKey.get(`${exchangeType}:${token}`);
+            if (!key) continue;
+
+            const lastPrice = numericValue(row.ltp);
+            if (lastPrice === null || lastPrice <= 0) continue;
+
+            const closePrice = numericValue(row.close);
+            const explicitChange = numericValue(row.percentChange);
+            const changePercent =
+              explicitChange ??
+              (closePrice !== null && closePrice > 0
+                ? ((lastPrice - closePrice) / closePrice) * 100
+                : null);
+
+            restQuoteUpdates[key] = {
+              lastPrice,
+              changePercent,
+              receivedAt: new Date().toISOString(),
+            };
+          }
+        }
+
+        if (controller.signal.aborted) return;
+        setAngelOneRestQuotes(restQuoteUpdates);
+
         subscribedTokenList = [...exchangeTokens.entries()].map(
           ([exchangeType, tokens]) => ({
             exchangeType,
@@ -285,35 +376,17 @@ export function WatchlistsPage({
         }
 
         setLiveFeedStatus('CONNECTING');
-
-        // Authenticated fetch is required because EventSource cannot set Bearer headers.
-        const response = await executeWithAuth((token) =>
-          openAngelOneFeedStream(token, controller.signal),
-        );
-
-        if (!response.ok) {
-          throw new Error(`Angel One stream returned HTTP ${response.status}.`);
-        }
-
-        if (!response.body) {
-          throw new Error('Angel One stream response has no body.');
-        }
-
-        reader = response.body.getReader();
-
-        const decoder = new TextDecoder();
-        let buffer = '';
+        let sessionExpired = false;
 
         const consumeStream = async () => {
-          while (active && !controller.signal.aborted && reader) {
-            const result = await reader.read();
-            if (result.done) {
-              if (active && !controller.signal.aborted) {
-                setLiveFeedStatus('STREAM_INTERRUPTED');
-                setLiveQuotes({});
-              }
-              break;
-            }
+          const currentReader = reader;
+          if (!currentReader) return;
+          const decoder = new TextDecoder();
+          let buffer = '';
+
+          while (active && !controller.signal.aborted && !sessionExpired) {
+            const result = await currentReader.read();
+            if (result.done) return;
 
             buffer += decoder.decode(result.value, { stream: true });
 
@@ -381,7 +454,10 @@ export function WatchlistsPage({
                   const reason = typeof statusPayload.reason === 'string'
                     ? statusPayload.reason
                     : 'SESSION_EXPIRED';
+                  sessionExpired = true;
                   setLiveFeedErrorCode(reason);
+                  setLiveQuotes({});
+                  return;
                 } else if (status === 'CONNECTED' || status === 'CONNECTING') {
                   setLiveFeedErrorCode(null);
                 }
@@ -409,7 +485,7 @@ export function WatchlistsPage({
                 setLiveReconnectInfo(null);
                 setLiveFeedErrorCode(errorCode);
                 setLiveQuotes({});
-                continue;
+                return;
               }
 
               if (eventName !== 'tick') continue;
@@ -461,31 +537,123 @@ export function WatchlistsPage({
           }
         };
 
-        // Start consuming SSE before sending the subscription request.
-        void consumeStream().catch(() => {
-          if (active && !controller.signal.aborted) {
-            setLiveFeedStatus('STREAM_INTERRUPTED');
-            setLiveQuotes({});
+        const waitBeforeReconnect = (delayMs: number) =>
+          new Promise<void>((resolve) => {
+            let timer: ReturnType<typeof window.setTimeout> | undefined;
+            let settled = false;
+            const finish = () => {
+              if (settled) return;
+              settled = true;
+              if (timer !== undefined) window.clearTimeout(timer);
+              controller.signal.removeEventListener('abort', finish);
+              resolve();
+            };
+            if (controller.signal.aborted) {
+              finish();
+              return;
+            }
+            controller.signal.addEventListener('abort', finish, { once: true });
+            timer = window.setTimeout(finish, delayMs);
+          });
+
+        let reconnectAttempt = 0;
+        const maxReconnectAttempts = 8;
+
+        while (
+          active &&
+          !controller.signal.aborted &&
+          !sessionExpired &&
+          reconnectAttempt <= maxReconnectAttempts
+        ) {
+          try {
+            setLiveFeedStatus(reconnectAttempt === 0 ? 'CONNECTING' : 'RECONNECTING');
+
+            if (reconnectAttempt > 0) {
+              const currentSession = await executeWithAuth((token) =>
+                fetchAngelOneSession(token, controller.signal),
+              );
+              if (!currentSession.connected) {
+                sessionExpired = true;
+                setLiveFeedStatus('EXPIRED');
+                setLiveFeedErrorCode('SESSION_EXPIRED');
+                break;
+              }
+            }
+
+            // Authenticated fetch is required because EventSource cannot set Bearer headers.
+            const response = await executeWithAuth((token) =>
+              openAngelOneFeedStream(token, controller.signal),
+            );
+            if (!response.ok) {
+              throw new Error(`Angel One stream returned HTTP ${response.status}.`);
+            }
+            if (!response.body) {
+              throw new Error('Angel One stream response has no body.');
+            }
+
+            reader = response.body.getReader();
+            await executeWithAuth((token) =>
+              subscribeAngelOneFeed(token, {
+                mode: 1,
+                tokenList: subscribedTokenList,
+              }),
+            );
+            subscriptionStarted = true;
+            if (!active || controller.signal.aborted) {
+              await executeWithAuth((token) =>
+                unsubscribeAngelOneFeed(token, {
+                  mode: 1,
+                  tokenList: subscribedTokenList,
+                }),
+              ).catch(() => undefined);
+              subscriptionStarted = false;
+              break;
+            }
+            await consumeStream();
+          } catch {
+            // Retry transport and transient SSE failures below. Do not fabricate
+            // replacement quotes while no verified tick has arrived.
+          } finally {
+            const finishedReader = reader;
+            reader = null;
+            if (finishedReader) {
+              try {
+                await finishedReader.cancel();
+              } catch {
+                // The stream can already be closed.
+              }
+              try {
+                finishedReader.releaseLock();
+              } catch {
+                // A closed reader may already be unlocked.
+              }
+            }
           }
-        });
 
-        await executeWithAuth((token) =>
-          subscribeAngelOneFeed(token, {
-            mode: 1,
-            tokenList: subscribedTokenList,
-          }),
-        );
+          if (!active || controller.signal.aborted || sessionExpired) break;
+          setLiveQuotes({});
+          if (reconnectAttempt >= maxReconnectAttempts) break;
 
-        subscriptionStarted = true;
+          setLiveFeedStatus('RECONNECTING');
+          const delayMs = Math.min(1_000 * 2 ** reconnectAttempt, 15_000);
+          setLiveReconnectInfo({
+            attempt: reconnectAttempt + 1,
+            maxAttempts: maxReconnectAttempts,
+            retryInMs: delayMs,
+          });
+          await waitBeforeReconnect(delayMs);
+          reconnectAttempt += 1;
+        }
 
-        if (!active) {
-          await executeWithAuth((token) =>
-            unsubscribeAngelOneFeed(token, {
-              mode: 1,
-              tokenList: subscribedTokenList,
-            }),
-          ).catch(() => undefined);
-          return;
+        if (active && !controller.signal.aborted) {
+          if (sessionExpired) {
+            setLiveFeedStatus('EXPIRED');
+          } else if (reconnectAttempt >= maxReconnectAttempts) {
+            setLiveFeedStatus('UNAVAILABLE');
+            setLiveQuotes({});
+          } else {
+            setLiveFeedStatus('DISCONNECTED');
+          }
         }
 
       } catch {
@@ -946,8 +1114,10 @@ export function WatchlistsPage({
                         </thead>
                         <tbody className="divide-y divide-[var(--ts-border-subtle)]">
                           {wl.items.map((item) => {
-                            const q = item.quote;
-                            const liveCandidate = liveQuotes[`${item.exchange}:${item.symbol.toUpperCase()}`];
+                            const q = isAuthenticated ? null : item.quote;
+                            const quoteKey = `${item.exchange}:${item.symbol.toUpperCase()}`;
+                            const restQuote = isAuthenticated ? angelOneRestQuotes[quoteKey] : null;
+                            const liveCandidate = liveQuotes[quoteKey];
                             const liveTimestamp = liveCandidate
                               ? Date.parse(liveCandidate.receivedAt)
                               : Number.NaN;
@@ -959,7 +1129,12 @@ export function WatchlistsPage({
                               liveAge <= 60_000
                                 ? liveCandidate
                                 : null;
-                            const pct = live?.changePercent ?? q?.changePercent ?? null;
+                            const displayedQuote = live ?? restQuote;
+                            const pct =
+                              live?.changePercent ??
+                              restQuote?.changePercent ??
+                              q?.changePercent ??
+                              null;
                             const pctColor =
                               pct === null
                                 ? 'text-[var(--ts-text-muted)]'
@@ -996,10 +1171,13 @@ export function WatchlistsPage({
                                 </td>
                                 <td className="px-3 py-2 font-medium text-emerald-400">{item.exchange}</td>
                                 <td className="px-3 py-2 text-right ts-tabular">
-                                  {live || (q && q.lastPrice !== null) ? (
+                                  {live || restQuote || (q && q.lastPrice !== null) ? (
                                     <div>
                                       <div className="font-medium text-white">
-                                        {formatInrAmount(live ? live.lastPrice : q!.lastPrice!)}
+                                        {formatInrAmount(
+                                          displayedQuote?.lastPrice ??
+                                          q!.lastPrice!,
+                                        )}
                                       </div>
                                       <div className={`text-[11px] ${pctColor}`}>
                                         {pct !== null ? `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%` : '—'}
@@ -1014,8 +1192,15 @@ export function WatchlistsPage({
                                   {live ? (
                                     <div>
                                       <div className="font-semibold text-emerald-300">LTP · LIVE</div>
-                                      <div>Angel One SmartAPI</div>
+                                      <div>Angel One SmartAPI WebSocket</div>
                                       <div>{formatIstTimestamp(live.receivedAt)}</div>
+                                    </div>
+                                  ) : restQuote ? (
+                                    <div>
+                                      <div className="text-amber-300">REST · DELAYED</div>
+                                      <div>Angel One SmartAPI</div>
+                                      <div>{formatIstTimestamp(restQuote.receivedAt)}</div>
+                                      <div className="text-[10px]">Not a live tick</div>
                                     </div>
                                   ) : q ? (
                                     <div>
@@ -1183,6 +1368,7 @@ export function WatchlistsPage({
     </ResponsiveContainer>
   );
 }
+
 
 
 

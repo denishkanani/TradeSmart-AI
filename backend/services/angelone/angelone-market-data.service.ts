@@ -507,11 +507,9 @@ export class AngelOneMarketDataService {
 
     const instruments = await this.loadInstrumentMaster();
 
-    const matches: AngelOneInstrument[] = [];
-
-    for (const instrument of instruments) {
+    const matches = instruments.filter((instrument) => {
       if (exchange && instrument.exch_seg !== exchange) {
-        continue;
+        return false;
       }
 
       const symbolMatches =
@@ -520,20 +518,27 @@ export class AngelOneMarketDataService {
       const nameMatches =
         (instrument.name ?? '').toUpperCase().includes(query);
 
-      if (!symbolMatches && !nameMatches) {
-        continue;
-      }
+      return symbolMatches || nameMatches;
+    });
 
-      matches.push(instrument);
+    // Prioritize index instruments so derivative-heavy searches
+    // do not hide NSE/BSE benchmark indices behind the result limit.
+    const prioritized = [
+      ...matches.filter(
+        (instrument) =>
+          (instrument.instrumenttype ?? '').toUpperCase() === 'AMXIDX',
+      ),
+      ...matches.filter(
+        (instrument) =>
+          (instrument.instrumenttype ?? '').toUpperCase() !== 'AMXIDX',
+      ),
+    ];
 
-      if (matches.length >= requestedLimit) {
-        break;
-      }
-    }
+    const results = prioritized.slice(0, requestedLimit);
 
     return {
-      instruments: matches,
-      count: matches.length,
+      instruments: results,
+      count: results.length,
     };
   }
   async resolveCashEquityInstruments(

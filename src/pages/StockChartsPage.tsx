@@ -32,15 +32,22 @@ import {
   ApiHttpError,
   fetchHistoricalCandles,
   fetchAngelOneHistoricalCandles,
+  fetchAngelOneQuotes,
+  fetchAngelOneSession,
   resolveAngelOneCashEquityInstruments,
+  subscribeAngelOneFeed,
+  unsubscribeAngelOneFeed,
+  openAngelOneFeedStream,
   fetchInstrumentDetail,
   fetchMarketQuote,
   fetchProviderStatusReport,
   fetchWatchlists,
   removeWatchlistSymbol,
   searchMarketInstruments,
+  searchAngelOneInstruments,
 } from '../services/apiClient';
 import type {
+  AngelOneInstrumentDto,
   ChartIntervalDto,
   ExchangeCode,
   HistoricalCandleSeriesDto,
@@ -58,6 +65,14 @@ import {
 } from '../utils/chartDataTransform';
 import { formatInrAmount } from '../utils/dashboardModel';
 import { formatIstTimestamp } from '../utils/marketStatus';
+import { getAngelOneChartBucket } from '../utils/angelone-chart-buckets';
+import { applyAngelOneLiveQuoteTick } from '../utils/angelone-live-quote';
+import {
+  applyAngelOneLiveTickToSeries,
+  matchesAngelOneLiveChartTick,
+  isRecentAngelOneLiveChartTick,
+  type AngelOneLiveChartTick,
+} from '../utils/angelone-live-chart';
 import {
   CHART_TIMEFRAMES,
   DEFAULT_INDICATORS,
@@ -336,6 +351,158 @@ async function loadAngelOneHistoricalSeries(
   };
 }
 
+async function loadAngelOneChartQuote(
+  executeWithAuth: <T>(operation: (token: string) => Promise<T>) => Promise<T>,
+  input: {
+    exchange: ExchangeCode;
+    symbol: string;
+    signal: AbortSignal;
+  },
+): Promise<NormalizedMarketQuoteDto | null> {
+  if (
+    input.signal.aborted ||
+    (input.exchange !== 'NSE' && input.exchange !== 'BSE')
+  ) {
+    return null;
+  }
+
+  const resolved = await executeWithAuth((token) =>
+    resolveAngelOneCashEquityInstruments(
+      token,
+      [{ exchange: input.exchange as 'NSE' | 'BSE', symbol: input.symbol }],
+      input.signal,
+    ),
+  );
+
+  if (input.signal.aborted) return null;
+
+  const expectedSymbol = `${input.symbol}-EQ`.toUpperCase();
+  const instrument =
+    (resolved.instruments ?? []).find(
+      (item) =>
+        item.exch_seg.toUpperCase() === input.exchange &&
+        item.symbol.toUpperCase() === expectedSymbol,
+    ) ??
+    (resolved.instruments ?? []).find(
+      (item) =>
+        item.exch_seg.toUpperCase() === input.exchange &&
+        item.symbol.toUpperCase() === input.symbol.toUpperCase(),
+    );
+
+  if (!instrument || !/^\d{1,25}$/.test(instrument.token)) return null;
+
+  const response = await executeWithAuth((token) =>
+    fetchAngelOneQuotes(
+      token,
+      {
+        mode: 'FULL',
+        exchangeTokens: {
+          [input.exchange]: [instrument.token],
+        },
+      },
+      input.signal,
+    ),
+  );
+
+  if (input.signal.aborted) return null;
+
+  const payload = response.data as Record<string, unknown> | null;
+  if (!payload || typeof payload !== 'object') return null;
+
+  const containers = [
+    payload,
+    payload.data,
+    payload.response,
+    payload.result,
+  ].filter(
+    (value): value is Record<string, unknown> =>
+      Boolean(value) && typeof value === 'object' && !Array.isArray(value),
+  );
+
+  let fetched: Record<string, unknown> | undefined;
+
+  for (const container of containers) {
+    const rows = container.fetched;
+    if (Array.isArray(rows)) {
+      fetched = rows.find((row) => {
+        if (!row || typeof row !== 'object') return false;
+        const item = row as Record<string, unknown>;
+        return String(item.symbolToken ?? item.token ?? '') === instrument.token;
+      }) as Record<string, unknown> | undefined;
+
+      if (fetched) break;
+    }
+  }
+
+  if (!fetched) return null;
+
+  const numeric = (value: unknown): number | null => {
+    if (value === null || value === undefined || value === '') return null;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+
+  const lastPrice = numeric(fetched.ltp);
+  if (lastPrice === null || lastPrice <= 0) return null;
+
+  const previousClose = numeric(fetched.close);
+  const change =
+    numeric(fetched.netChange) ??
+    (previousClose !== null ? lastPrice - previousClose : null);
+
+  const changePercent =
+    numeric(fetched.percentChange) ??
+    (previousClose !== null && previousClose !== 0 && change !== null
+      ? (change / previousClose) * 100
+      : null);
+
+  const fetchedAt = new Date().toISOString();
+  const rawTimestamp =
+    fetched.exchFeedTime ??
+    fetched.exchangeTimeStamp ??
+    fetched.timestamp;
+
+  const parsedTimestamp = rawTimestamp ? new Date(String(rawTimestamp)) : null;
+  const marketTimestamp =
+    parsedTimestamp && Number.isFinite(parsedTimestamp.getTime())
+      ? parsedTimestamp.toISOString()
+      : fetchedAt;
+
+  return {
+    exchange: input.exchange,
+    symbol: input.symbol,
+    companyName: instrument.name ?? null,
+    instrumentType: 'EQUITY',
+    currency: 'INR',
+    lastPrice,
+    previousClose,
+    change,
+    changePercent,
+    open: numeric(fetched.open),
+    high: numeric(fetched.high),
+    low: numeric(fetched.low),
+    volume: numeric(fetched.tradeVolume),
+    freshness: 'DELAYED',
+    isCached: false,
+    cachedAt: null,
+    provenance: {
+      sourceId: 'ANGEL_ONE',
+      sourceName: 'Angel One SmartAPI REST Quote',
+      feedMode: 'DELAYED',
+      isLive: false,
+      isDelayed: true,
+      delayMinutes: null,
+      marketTimestamp,
+      exchangeTimestamp: marketTimestamp,
+      sourceTimestamp: marketTimestamp,
+      fetchedAt,
+      receivedAt: fetchedAt,
+      timezone: 'Asia/Kolkata',
+      disclaimer:
+        'Angel One REST quote. Exchange entitlement and real-time delivery status are not independently verified. Use the connected WebSocket feed for live tick updates.',
+    },
+  };
+}
 export interface StockChartsPageProps {
   previewTier: SubscriptionTier;
   initialExchange?: ExchangeCode;
@@ -391,6 +558,12 @@ export function StockChartsPage({
   const { user, accessToken, plan, isAuthenticated, executeWithAuth } = useAuth();
   const canvasRef = useRef<TradingChartCanvasHandle | null>(null);
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
+  // Retain the newest validated broker tick while initial REST history/quote
+  // requests are in flight, then replay it so slower REST responses cannot
+  // overwrite a newer live market event.
+  const latestLiveTickRef = useRef<
+    (AngelOneLiveChartTick & { sequence: bigint }) | null
+  >(null);
 
   // Selected instrument (exchange-qualified; never claims listing until verified)
   const [instrument, setInstrument] = useState<ChartInstrumentRef>(() => ({
@@ -434,6 +607,53 @@ export function StockChartsPage({
   const [loadingChart, setLoadingChart] = useState(false);
   const [chartError, setChartError] = useState<ChartLoadErrorState | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const [liveChartStatus, setLiveChartStatus] = useState<
+    'DISCONNECTED' | 'CONNECTING' | 'WAITING_FOR_TICK' | 'CONNECTED' | 'RECONNECTING' | 'UNAVAILABLE' | 'EXPIRED'
+  >('DISCONNECTED');
+  const [liveChartUpdatedAt, setLiveChartUpdatedAt] = useState<string | null>(null);
+
+  // A connected socket is not sufficient evidence of a fresh price. Once the
+  // last actual exchange tick ages out, downgrade its provenance until a new
+  // tick arrives rather than continuing to label an old value as live.
+  useEffect(() => {
+    if (!liveChartUpdatedAt) return;
+
+    const markStaleWhenNeeded = () => {
+      const tickAge = Date.now() - Date.parse(liveChartUpdatedAt);
+      if (!Number.isFinite(tickAge) || tickAge <= 60_000) return;
+
+      setQuote((previous) => previous?.provenance.sourceId === 'ANGEL_ONE' && previous.provenance.isLive
+        ? {
+            ...previous,
+            freshness: 'STALE',
+            provenance: {
+              ...previous.provenance,
+              isLive: false,
+              disclaimer: 'The last Angel One WebSocket tick is older than 60 seconds; awaiting a new exchange tick.',
+            },
+          }
+        : previous);
+
+      setSeries((previous) => previous?.provenance.sourceId === 'ANGEL_ONE' && previous.provenance.isLive
+        ? {
+            ...previous,
+            freshness: 'STALE',
+            provenance: {
+              ...previous.provenance,
+              isLive: false,
+              disclaimer: 'The last Angel One WebSocket tick is older than 60 seconds; awaiting a new exchange tick.',
+            },
+          }
+        : previous);
+
+      setLiveChartStatus((current) => current === 'CONNECTED' ? 'WAITING_FOR_TICK' : current);
+    };
+
+    const timer = window.setInterval(markStaleWhenNeeded, 5_000);
+    markStaleWhenNeeded();
+    return () => window.clearInterval(timer);
+  }, [liveChartUpdatedAt]);
+
 
   // Indicators, Volume, Crosshair, Drawings, Fullscreen
   const [indicators, setIndicators] = useState<IndicatorConfig[]>(DEFAULT_INDICATORS);
@@ -540,9 +760,10 @@ export function StockChartsPage({
     void loadWatchlists();
   }, [loadWatchlists]);
 
-  // Debounced verified instrument search with AbortController cancellation
+  // Debounced instrument search: connected users use their Angel One instrument master.
   useEffect(() => {
     const trimmed = searchQuery.trim();
+
     if (!trimmed) {
       setSearchLoading(false);
       setSearchResults([]);
@@ -555,41 +776,128 @@ export function StockChartsPage({
     setSearchError(null);
 
     const timer = setTimeout(() => {
-      searchMarketInstruments(
-        { q: trimmed, exchange: searchExchange, page: 1, limit: 12 },
-        controller.signal,
-      )
-        .then((res) => {
-          setSearchResults(res.items);
-          if (res.items.length === 0) {
-            setSearchError(`No verified NSE/BSE instruments found matching "${trimmed}".`);
-          }
-        })
-        .catch((err: unknown) => {
-          if (err instanceof Error && err.name === 'AbortError') return;
-          setSearchResults([]);
-          if (err instanceof ApiHttpError && err.code === 'PROVIDER_NOT_CONFIGURED') {
-            setSearchError('Chart data unavailable — configure a verified market data provider.');
+      const loadResults = async () => {
+        try {
+          let items: InstrumentDirectoryRecordDto[];
+
+          if (isAuthenticated) {
+            const result = await executeWithAuth((token) =>
+              searchAngelOneInstruments(
+                token,
+                {
+                  query: trimmed,
+                  exchange: searchExchange,
+                  limit: 12,
+                },
+                controller.signal,
+              ),
+            );
+
+            const fetchedAt = new Date().toISOString();
+
+            items = (result.instruments ?? [])
+              .filter((item) =>
+                ['NSE', 'BSE'].includes(item.exch_seg.toUpperCase()),
+              )
+              .map((item: AngelOneInstrumentDto): InstrumentDirectoryRecordDto => ({
+                instrumentId: `ANGEL_ONE:${item.exch_seg.toUpperCase()}:${item.token}`,
+                exchange: item.exch_seg.toUpperCase() as ExchangeCode,
+                symbol: item.symbol.replace(/-EQ$/i, ''),
+                companyName: item.name || item.symbol.replace(/-EQ$/i, ''),
+                instrumentType: 'EQUITY',
+                isin: null,
+                exchangeToken: item.token,
+                tradingStatus: null,
+                sector: null,
+                directoryUpdatedAt: fetchedAt,
+                provenance: {
+                  sourceId: 'ANGEL_ONE',
+                  sourceName: 'Angel One SmartAPI Instrument Master',
+                  feedMode: 'HISTORICAL',
+                  isLive: false,
+                  isDelayed: false,
+                  delayMinutes: null,
+                  marketTimestamp: fetchedAt,
+                  sourceTimestamp: fetchedAt,
+                  fetchedAt,
+                  receivedAt: fetchedAt,
+                  timezone: 'Asia/Kolkata',
+                  disclaimer:
+                    'Instrument metadata supplied by the connected Angel One instrument master. This does not represent a live quote.',
+                },
+              }));
           } else {
-            setSearchError(err instanceof Error ? err.message : 'Unable to search instrument master.');
+            const result = await searchMarketInstruments(
+              { q: trimmed, exchange: searchExchange, page: 1, limit: 12 },
+              controller.signal,
+            );
+
+            items = result.items;
           }
-        })
-        .finally(() => {
-          setSearchLoading(false);
-        });
+
+          if (controller.signal.aborted) return;
+
+          setSearchResults(items);
+
+          if (items.length === 0) {
+            setSearchError(
+              `No verified NSE/BSE instruments found matching "${trimmed}".`,
+            );
+          }
+        } catch (err: unknown) {
+          if (
+            controller.signal.aborted ||
+            (err instanceof Error && err.name === 'AbortError')
+          ) {
+            return;
+          }
+
+          setSearchResults([]);
+
+          if (
+            err instanceof ApiHttpError &&
+            err.code === 'PROVIDER_NOT_CONFIGURED'
+          ) {
+            setSearchError(
+              isAuthenticated
+                ? 'Angel One instrument search is unavailable. Check your broker connection and try again.'
+                : 'Chart data unavailable — configure a verified market data provider.',
+            );
+          } else {
+            setSearchError(
+              err instanceof Error
+                ? err.message
+                : 'Unable to search instrument master.',
+            );
+          }
+        } finally {
+          if (!controller.signal.aborted) {
+            setSearchLoading(false);
+          }
+        }
+      };
+
+      void loadResults();
     }, 240);
 
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [searchQuery, searchExchange]);
-
+  }, [searchQuery, searchExchange, isAuthenticated, executeWithAuth]);
   // Load historical candles, verified quote, and instrument details with cancellation on instrument/timeframe change
   useEffect(() => {
     const controller = new AbortController();
     const tfDef = CHART_TIMEFRAMES.find((t) => t.id === timeframe) ?? CHART_TIMEFRAMES[6];
     const isManualRefresh = refreshNonce > 0;
+    const bufferedTick = latestLiveTickRef.current;
+    if (!matchesAngelOneLiveChartTick(bufferedTick, {
+      exchange: instrument.exchange,
+      symbol: instrument.symbol,
+      interval: timeframe,
+    }) || !isRecentAngelOneLiveChartTick(bufferedTick)) {
+      latestLiveTickRef.current = null;
+    }
 
     setLoadingChart(true);
     setChartError(null);
@@ -598,57 +906,29 @@ export function StockChartsPage({
     const loadAll = async () => {
       try {
         const historyPromise = (async () => {
-          // Prefer the user's connected Angel One historical source when supported.
-          // If it is unavailable, retain the existing verified market-data provider.
           if (isAuthenticated) {
-            try {
-              const angelOneSeries = await loadAngelOneHistoricalSeries(
-                executeWithAuth,
-                {
-                  exchange: instrument.exchange,
-                  symbol: instrument.symbol,
-                  interval: timeframe,
-                  limit: tfDef.defaultLimit,
-                  signal: controller.signal,
-                },
-              );
+            const angelOneSeries = await loadAngelOneHistoricalSeries(
+              executeWithAuth,
+              {
+                exchange: instrument.exchange,
+                symbol: instrument.symbol,
+                interval: timeframe,
+                limit: tfDef.defaultLimit,
+                signal: controller.signal,
+              },
+            );
 
-              if (controller.signal.aborted) {
-                throw new DOMException('Request aborted', 'AbortError');
-              }
-
-              if (angelOneSeries) return { series: angelOneSeries };
-            } catch (error) {
-              if (
-                controller.signal.aborted ||
-                (error instanceof Error && error.name === 'AbortError')
-              ) {
-                throw error;
-              }
-
-              // Never bypass a server-enforced subscription restriction
-              // by silently switching to another historical data provider.
-              if (
-                error instanceof ApiHttpError &&
-                (
-                  (
-                    error.status === 403 &&
-                    error.code === 'SUBSCRIPTION_TIER_REQUIRED'
-                  ) ||
-                  (
-                    error.status === 401 &&
-                    error.code === 'ANGELONE_SESSION_REAUTH_REQUIRED'
-                  )
-                )
-              ) {
-                // Subscription restrictions and expired broker sessions
-                // must remain visible; never hide them behind provider fallback.
-                throw error;
-              }
-
-              // Keep the existing verified provider as the fallback
-              // for ordinary Angel One availability/provider failures.
+            if (controller.signal.aborted) {
+              throw new DOMException('Request aborted', 'AbortError');
             }
+
+            if (!angelOneSeries) {
+              throw new Error(
+                'Angel One historical candles are unavailable for this instrument or timeframe. No alternate provider was used.',
+              );
+            }
+
+            return { series: angelOneSeries };
           }
 
           return fetchHistoricalCandles(
@@ -664,10 +944,92 @@ export function StockChartsPage({
           );
         })();
 
+        const quotePromise = isAuthenticated
+          ? loadAngelOneChartQuote(executeWithAuth, {
+              exchange: instrument.exchange,
+              symbol: instrument.symbol,
+              signal: controller.signal,
+            })
+          : fetchMarketQuote(
+              instrument.exchange,
+              instrument.symbol,
+              isManualRefresh,
+              controller.signal,
+            ).then((result) => result.quote);
+
+        const detailPromise = isAuthenticated
+          ? executeWithAuth((token) =>
+              resolveAngelOneCashEquityInstruments(
+                token,
+                [{
+                  exchange: instrument.exchange as 'NSE' | 'BSE',
+                  symbol: instrument.symbol,
+                }],
+                controller.signal,
+              ),
+            ).then((result) => {
+              const expectedSymbol = `${instrument.symbol}-EQ`.toUpperCase();
+
+              const resolvedInstrument =
+                (result.instruments ?? []).find(
+                  (item) =>
+                    item.exch_seg.toUpperCase() === instrument.exchange &&
+                    item.symbol.toUpperCase() === expectedSymbol,
+                ) ??
+                (result.instruments ?? []).find(
+                  (item) =>
+                    item.exch_seg.toUpperCase() === instrument.exchange &&
+                    item.symbol.toUpperCase() === instrument.symbol.toUpperCase(),
+                );
+
+              if (!resolvedInstrument) {
+                throw new Error('Instrument details are unavailable in the Angel One instrument master.');
+              }
+
+              const fetchedAt = new Date().toISOString();
+
+              return {
+                instrument: {
+                  instrumentId: `ANGEL_ONE:${instrument.exchange}:${resolvedInstrument.token}`,
+                  exchange: instrument.exchange,
+                  symbol: resolvedInstrument.symbol.replace(/-EQ$/i, ''),
+                  companyName:
+                    resolvedInstrument.name ||
+                    resolvedInstrument.symbol.replace(/-EQ$/i, ''),
+                  instrumentType: 'EQUITY' as const,
+                  isin: null,
+                  exchangeToken: resolvedInstrument.token,
+                  tradingStatus: null,
+                  sector: null,
+                  directoryUpdatedAt: fetchedAt,
+                  provenance: {
+                    sourceId: 'ANGEL_ONE',
+                    sourceName: 'Angel One SmartAPI Instrument Master',
+                    feedMode: 'HISTORICAL' as const,
+                    isLive: false,
+                    isDelayed: false,
+                    delayMinutes: null,
+                    marketTimestamp: fetchedAt,
+                    sourceTimestamp: fetchedAt,
+                    fetchedAt,
+                    receivedAt: fetchedAt,
+                    timezone: 'Asia/Kolkata',
+                    disclaimer:
+                      'Instrument details supplied by the connected Angel One instrument master. Company fundamentals, sector and ISIN are not provided by this lookup.',
+                  },
+                },
+              };
+            })
+          : fetchInstrumentDetail(
+              instrument.exchange,
+              instrument.symbol,
+              controller.signal,
+            );
+
         const [historyOutcome, quoteOutcome, detailOutcome] = await Promise.allSettled([
           historyPromise,
-          fetchMarketQuote(instrument.exchange, instrument.symbol, isManualRefresh, controller.signal),
-          fetchInstrumentDetail(instrument.exchange, instrument.symbol, controller.signal),
+          quotePromise,
+          detailPromise,
         ]);
 
         if (controller.signal.aborted) return;
@@ -708,19 +1070,44 @@ export function StockChartsPage({
         }
 
         if (quoteOutcome.status === 'fulfilled') {
-          setQuote(quoteOutcome.value.quote);
-          const qName = quoteOutcome.value.quote.companyName;
+          const resolvedQuote = quoteOutcome.value;
+          const latestTick = latestLiveTickRef.current;
+          const quoteWithLatestTick = matchesAngelOneLiveChartTick(latestTick, {
+            exchange: instrument.exchange,
+            symbol: instrument.symbol,
+            interval: timeframe,
+          }) && isRecentAngelOneLiveChartTick(latestTick)
+            ? applyAngelOneLiveQuoteTick(resolvedQuote, latestTick)
+            : resolvedQuote;
+          setQuote(quoteWithLatestTick);
+          const qName = quoteWithLatestTick?.companyName;
           if (qName) {
             setInstrument((prev) =>
               prev.companyName ? prev : { ...prev, companyName: qName },
             );
           }
         } else {
-          setQuote(null);
+          const latestTick = latestLiveTickRef.current;
+          setQuote(matchesAngelOneLiveChartTick(latestTick, {
+            exchange: instrument.exchange,
+            symbol: instrument.symbol,
+            interval: timeframe,
+          }) && isRecentAngelOneLiveChartTick(latestTick)
+            ? applyAngelOneLiveQuoteTick(null, latestTick)
+            : null);
         }
 
         if (historyOutcome.status === 'fulfilled') {
-          setSeries(historyOutcome.value.series);
+          const latestTick = latestLiveTickRef.current;
+          const loadedSeries = historyOutcome.value.series;
+          const seriesWithLatestTick = matchesAngelOneLiveChartTick(latestTick, {
+            exchange: instrument.exchange,
+            symbol: instrument.symbol,
+            interval: timeframe,
+          }) && isRecentAngelOneLiveChartTick(latestTick)
+            ? applyAngelOneLiveTickToSeries(loadedSeries, latestTick)
+            : loadedSeries;
+          setSeries(seriesWithLatestTick);
           setChartError(null);
         } else {
           const reason = historyOutcome.reason;
@@ -751,6 +1138,367 @@ export function StockChartsPage({
     return () => controller.abort();
   }, [instrument.exchange, instrument.symbol, timeframe, accessToken, isAuthenticated, executeWithAuth, refreshNonce]);
 
+  // Angel One live chart feed: server-side broker session, authenticated SSE,
+  // cash-equity token resolution, and in-place OHLC candle updates.
+  useEffect(() => {
+    if (
+      !isAuthenticated ||
+      (instrument.exchange !== 'NSE' && instrument.exchange !== 'BSE') ||
+      !ANGEL_ONE_CHART_INTERVALS[timeframe]
+    ) {
+      setLiveChartStatus('DISCONNECTED');
+      setLiveChartUpdatedAt(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    let active = true;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let subscriptionStarted = false;
+    let tokenList: Array<{ exchangeType: 1 | 3; tokens: string[] }> = [];
+
+    const stopFeed = async () => {
+      active = false;
+      controller.abort();
+
+      try {
+        await reader?.cancel();
+      } catch {
+        // Stream may already be closed.
+      }
+
+      if (subscriptionStarted && tokenList.length > 0) {
+        await executeWithAuth((token) =>
+          unsubscribeAngelOneFeed(token, { mode: 2, tokenList }),
+        ).catch(() => undefined);
+      }
+    };
+
+    const startFeed = async () => {
+      try {
+        setLiveChartStatus('CONNECTING');
+        setLiveChartUpdatedAt(null);
+
+        const session = await executeWithAuth((token) =>
+          fetchAngelOneSession(token, controller.signal),
+        );
+
+        if (controller.signal.aborted || !session.connected) {
+          if (active) setLiveChartStatus('DISCONNECTED');
+          return;
+        }
+
+        const resolved = await executeWithAuth((token) =>
+          resolveAngelOneCashEquityInstruments(
+            token,
+            [{ exchange: instrument.exchange as 'NSE' | 'BSE', symbol: instrument.symbol }],
+            controller.signal,
+          ),
+        );
+
+        if (controller.signal.aborted) return;
+
+        const expected = `${instrument.symbol}-EQ`.toUpperCase();
+        const match =
+          resolved.instruments?.find(
+            (item) =>
+              item.exch_seg.toUpperCase() === instrument.exchange &&
+              item.symbol.toUpperCase() === expected,
+          ) ??
+          resolved.instruments?.find(
+            (item) =>
+              item.exch_seg.toUpperCase() === instrument.exchange &&
+              item.symbol.toUpperCase() === instrument.symbol.toUpperCase(),
+          );
+
+        if (!match || !/^\d{1,25}$/.test(match.token)) {
+          if (active) setLiveChartStatus('UNAVAILABLE');
+          return;
+        }
+
+        const exchangeType: 1 | 3 = instrument.exchange === 'NSE' ? 1 : 3;
+        tokenList = [{ exchangeType, tokens: [String(match.token)] }];
+
+        let lastAppliedExchangeTime = 0;
+        let lastAppliedSequence = -1n;
+        let sessionExpired = false;
+
+        const consume = async () => {
+          const currentReader = reader;
+          if (!currentReader) return;
+
+          const decoder = new TextDecoder();
+          let buffer = '';
+
+          while (active && !controller.signal.aborted && !sessionExpired) {
+            const result = await currentReader.read();
+            if (result.done) return;
+
+            buffer += decoder.decode(result.value, { stream: true });
+            const frames = buffer.split(/\r?\n\r?\n/);
+            buffer = frames.pop() ?? '';
+
+            for (const frame of frames) {
+              let eventName = 'message';
+              const dataLines: string[] = [];
+
+              for (const line of frame.split(/\r?\n/)) {
+                if (line.startsWith('event:')) eventName = line.slice(6).trim();
+                if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+              }
+
+              if (!dataLines.length) continue;
+
+              let payload: any;
+              try {
+                payload = JSON.parse(dataLines.join('\n'));
+              } catch {
+                continue;
+              }
+
+              if (!active) return;
+
+              if (eventName === 'status') {
+                const status = String(payload?.status ?? '').toUpperCase();
+
+                if (status === 'CONNECTED') {
+                  setLiveChartStatus('WAITING_FOR_TICK');
+                } else if (status === 'CONNECTING') {
+                  setLiveChartStatus('RECONNECTING');
+                } else if (status === 'EXPIRED') {
+                  sessionExpired = true;
+                  setLiveChartStatus('EXPIRED');
+                  return;
+                } else if (status === 'DISCONNECTED' || status === 'STOPPED') {
+                  setLiveChartStatus('DISCONNECTED');
+                }
+                continue;
+              }
+
+              if (eventName === 'feed-error' || eventName === 'feedError') {
+                setLiveChartStatus('UNAVAILABLE');
+                return;
+              }
+
+              if (eventName !== 'tick') continue;
+              if (
+                String(payload?.token ?? '') !== String(match.token) ||
+                Number(payload?.exchangeType) !== exchangeType
+              ) continue;
+
+              const price = Number(payload?.lastTradedPrice);
+              const exchangeTime = Number(payload?.exchangeTimestamp);
+              const sequenceRaw = String(payload?.sequenceNumber ?? '');
+
+              if (
+                !Number.isFinite(price) ||
+                price <= 0 ||
+                !Number.isSafeInteger(exchangeTime) ||
+                exchangeTime <= 0 ||
+                !/^\d+$/.test(sequenceRaw)
+              ) continue;
+
+              let sequence: bigint;
+              try {
+                sequence = BigInt(sequenceRaw);
+              } catch {
+                continue;
+              }
+
+              // Reject out-of-order and duplicate exchange ticks, including
+              // duplicates replayed after an SSE transport reconnect.
+              if (
+                exchangeTime < lastAppliedExchangeTime ||
+                (exchangeTime === lastAppliedExchangeTime &&
+                  sequence <= lastAppliedSequence)
+              ) continue;
+
+              const bucket = getAngelOneChartBucket(exchangeTime, timeframe);
+              if (!bucket) continue;
+
+              lastAppliedExchangeTime = exchangeTime;
+              lastAppliedSequence = sequence;
+
+              const receivedAt =
+                typeof payload?.receivedAt === 'string'
+                  ? payload.receivedAt
+                  : new Date().toISOString();
+
+              const exchangeTimestampIso = new Date(
+                exchangeTime < 1_000_000_000_000 ? exchangeTime * 1000 : exchangeTime,
+              ).toISOString();
+              const liveTick: AngelOneLiveChartTick & { sequence: bigint } = {
+                exchange: instrument.exchange,
+                symbol: instrument.symbol,
+                interval: timeframe,
+                lastPrice: price,
+                exchangeTimestamp: exchangeTimestampIso,
+                receivedAt,
+                sequence,
+              };
+              latestLiveTickRef.current = liveTick;
+
+              setQuote((previousQuote) =>
+                applyAngelOneLiveQuoteTick(previousQuote, {
+                  exchange: instrument.exchange,
+                  symbol: instrument.symbol,
+                  lastPrice: price,
+                  exchangeTimestamp: exchangeTimestampIso,
+                  receivedAt,
+                }),
+              );
+
+              setSeries((previous) => applyAngelOneLiveTickToSeries(previous, liveTick));
+
+              setLiveChartUpdatedAt(receivedAt);
+              setLiveChartStatus('CONNECTED');
+            }
+          }
+        };
+
+        const markChartStale = () => {
+          setSeries((previous) =>
+            previous?.provenance.sourceId === 'ANGEL_ONE' && previous.provenance.isLive
+              ? {
+                  ...previous,
+                  freshness: 'STALE',
+                  provenance: {
+                    ...previous.provenance,
+                    feedMode: 'HISTORICAL',
+                    isLive: false,
+                  },
+                }
+              : previous,
+          );
+        };
+
+        const waitBeforeReconnect = (delayMs: number) =>
+          new Promise<void>((resolve) => {
+            let timer: ReturnType<typeof window.setTimeout> | undefined;
+            let settled = false;
+            const finish = () => {
+              if (settled) return;
+              settled = true;
+              if (timer !== undefined) window.clearTimeout(timer);
+              controller.signal.removeEventListener('abort', finish);
+              resolve();
+            };
+            if (controller.signal.aborted) {
+              finish();
+              return;
+            }
+            controller.signal.addEventListener('abort', finish, { once: true });
+            timer = window.setTimeout(finish, delayMs);
+          });
+
+        // Re-open the authenticated SSE transport if it drops. The broker
+        // subscription is restored idempotently on each transport connection;
+        // the backend retains the per-user SmartAPI subscription across SSE
+        // reconnects and broker socket reconnects.
+        let reconnectAttempt = 0;
+        const maxReconnectAttempts = 8;
+
+        while (
+          active &&
+          !controller.signal.aborted &&
+          !sessionExpired &&
+          reconnectAttempt <= maxReconnectAttempts
+        ) {
+          try {
+            setLiveChartStatus(reconnectAttempt === 0 ? 'CONNECTING' : 'RECONNECTING');
+
+            if (reconnectAttempt > 0) {
+              const currentSession = await executeWithAuth((token) =>
+                fetchAngelOneSession(token, controller.signal),
+              );
+              if (!currentSession.connected) {
+                sessionExpired = true;
+                setLiveChartStatus('EXPIRED');
+                break;
+              }
+            }
+
+            const response = await executeWithAuth((token) =>
+              openAngelOneFeedStream(token, controller.signal),
+            );
+            if (!response.ok) {
+              throw new Error(`Angel One chart stream returned HTTP ${response.status}.`);
+            }
+            if (!response.body) throw new Error('Angel One chart stream is unavailable.');
+            reader = response.body.getReader();
+
+            await executeWithAuth((token) =>
+              subscribeAngelOneFeed(token, { mode: 2, tokenList }),
+            );
+            subscriptionStarted = true;
+            if (!active || controller.signal.aborted) {
+              await executeWithAuth((token) =>
+                unsubscribeAngelOneFeed(token, { mode: 2, tokenList }),
+              ).catch(() => undefined);
+              subscriptionStarted = false;
+              break;
+            }
+            await consume();
+          } catch {
+            // Transport errors are retried below with bounded exponential
+            // backoff. Authentication/session expiry is reported separately.
+          } finally {
+            const finishedReader = reader;
+            reader = null;
+            if (finishedReader) {
+              try {
+                await finishedReader.cancel();
+              } catch {
+                // The transport may already have closed.
+              }
+              try {
+                finishedReader.releaseLock();
+              } catch {
+                // A cancelled/closed reader may already be unlocked.
+              }
+            }
+          }
+
+          if (!active || controller.signal.aborted || sessionExpired) break;
+
+          markChartStale();
+          if (reconnectAttempt >= maxReconnectAttempts) break;
+
+          setLiveChartStatus('RECONNECTING');
+          const delayMs = Math.min(1_000 * 2 ** reconnectAttempt, 15_000);
+          await waitBeforeReconnect(delayMs);
+          reconnectAttempt += 1;
+        }
+
+        if (active && !controller.signal.aborted) {
+          if (sessionExpired) {
+            setLiveChartStatus('EXPIRED');
+          } else if (reconnectAttempt >= maxReconnectAttempts) {
+            setLiveChartStatus('UNAVAILABLE');
+          } else {
+            setLiveChartStatus('DISCONNECTED');
+          }
+        }
+
+      } catch {
+        if (active && !controller.signal.aborted) {
+          setLiveChartStatus('UNAVAILABLE');
+        }
+      }
+    };
+
+    void startFeed();
+
+    return () => {
+      void stopFeed();
+    };
+  }, [
+    isAuthenticated,
+    instrument.exchange,
+    instrument.symbol,
+    timeframe,
+    executeWithAuth,
+  ]);
   const selectInstrument = useCallback(
     (exchange: ExchangeCode, symbol: string, companyName?: string | null) => {
       const clean = symbol.trim().toUpperCase();
@@ -936,8 +1684,8 @@ export function StockChartsPage({
 
   const feedStatusText = (() => {
     if (!headerProvenance) return 'Feed Unconfigured';
-    if (headerProvenance.feedMode === 'LIVE' && headerProvenance.isLive) {
-      return isStale ? 'LIVE (Stale)' : 'Verified Live';
+    if (headerProvenance.feedMode === 'LIVE') {
+      return headerProvenance.isLive && !isStale ? 'Verified Live' : 'Live Tick Stale';
     }
     if (headerProvenance.feedMode === 'DELAYED') {
       return headerProvenance.delayMinutes
@@ -1287,9 +2035,11 @@ export function StockChartsPage({
                 </div>
                 {headerProvenance && !headerProvenance.isLive && (
                   <p className="mt-0.5 text-[11px] text-[var(--ts-text-subtle)]">
-                    {headerProvenance.feedMode === 'DELAYED'
-                      ? 'Delayed market quote — not real-time exchange tick data.'
-                      : 'Historical candle close — not a live real-time price.'}
+                    {headerProvenance.feedMode === 'LIVE'
+                      ? 'Last observed Angel One tick is stale; waiting for a new exchange tick.'
+                      : headerProvenance.feedMode === 'DELAYED'
+                        ? 'Delayed market quote — not real-time exchange tick data.'
+                        : 'Historical candle close — not a live real-time price.'}
                   </p>
                 )}
               </div>
@@ -1475,6 +2225,47 @@ export function StockChartsPage({
 
               {/* Row 2: Indicators, Volume, Drawing Tools, Zoom Controls */}
               <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  className="flex flex-wrap items-center gap-2 text-xs"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <span
+                    className={`rounded-full border px-2.5 py-1 font-semibold tracking-wide ${
+                      liveChartStatus === 'CONNECTED'
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                        : liveChartStatus === 'CONNECTING' || liveChartStatus === 'WAITING_FOR_TICK' || liveChartStatus === 'RECONNECTING'
+                          ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                          : liveChartStatus === 'EXPIRED'
+                            ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                            : 'border-slate-500/30 bg-slate-500/10 text-slate-400'
+                    }`}
+                  >
+                    {liveChartStatus === 'CONNECTED'
+                      ? 'LIVE FEED'
+                      : liveChartStatus === 'WAITING_FOR_TICK'
+                        ? 'WAITING FOR TICK'
+                        : liveChartStatus === 'CONNECTING'
+                        ? 'CONNECTING'
+                        : liveChartStatus === 'RECONNECTING'
+                          ? 'RECONNECTING'
+                          : liveChartStatus === 'EXPIRED'
+                            ? 'SESSION EXPIRED'
+                            : liveChartStatus === 'UNAVAILABLE'
+                              ? 'LIVE FEED UNAVAILABLE'
+                              : 'LIVE FEED DISCONNECTED'}
+                  </span>
+                  {liveChartUpdatedAt && (
+                    <span className="text-[var(--ts-text-muted)] ts-tabular">
+                      Last tick: {new Date(liveChartUpdatedAt).toLocaleTimeString('en-IN', {
+                        timeZone: 'Asia/Kolkata',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                      })}
+                    </span>
+                  )}
+                </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <SecondaryButton
                     size="sm"
@@ -1784,6 +2575,14 @@ export function StockChartsPage({
     </div>
   );
 }
+
+
+
+
+
+
+
+
 
 
 

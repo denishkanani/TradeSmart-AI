@@ -1,3 +1,5 @@
+import type { AngelOneMarketDataService } from '../services/angelone/angelone-market-data.service';
+import type { AngelOneSessionService } from '../services/angelone/angelone-session.service';
 /**
  * @fileoverview Versioned API v1 router registry.
  */
@@ -49,6 +51,8 @@ export function createApiV1Router(
     repository: PersistenceRepository;
     authService: AuthService;
     marketDataService: MarketDataService;
+    angelOneSessionService?: AngelOneSessionService;
+    angelOneMarketDataService?: AngelOneMarketDataService;
     screenerService: ScreenerService;
     aiService: AiIntelligenceService;
     riskService: RiskAnalysisService;
@@ -128,6 +132,8 @@ export function createApiV1Router(
       distributedCache: deps.distributedCache,
       rateLimitTelemetry: deps.rateLimitTelemetry,
       angelOneLoginRateLimiter: deps.policyLimiters?.angelOneLogin,
+      sessionService: deps.angelOneSessionService,
+      marketDataService: deps.angelOneMarketDataService,
     },
   ),
 );

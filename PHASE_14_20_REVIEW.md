@@ -2,6 +2,8 @@
 
 Review date: 2026-12-16
 
+The four portfolio fixes requested on 2026-12-16 are documented in [PORTFOLIO_4_FIXES_REPORT.md](./PORTFOLIO_4_FIXES_REPORT.md). Their implementation is included in this archive, but automated validation could not be rerun in this environment.
+
 This report describes what was found in the supplied source archive and what could be verified in this environment. It does not claim that a live Angel One account or production deployment was tested.
 
 ## Reviewed implementation

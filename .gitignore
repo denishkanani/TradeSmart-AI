@@ -18,3 +18,18 @@ test-results/
 .vite/
 .turbo/
 *.tsbuildinfo
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.before-private-credentials
+*.phase10-backup
+*.pem
+*.p12
+*.pfx
+node_modules/
+dist/
+playwright-report/
+test-results/
+coverage/
