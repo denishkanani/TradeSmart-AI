@@ -1374,7 +1374,7 @@ export function StockChartsPage({
 
         const waitBeforeReconnect = (delayMs: number) =>
           new Promise<void>((resolve) => {
-            let timer: ReturnType<typeof window.setTimeout> | undefined;
+            let timer: number | undefined;
             let settled = false;
             const finish = () => {
               if (settled) return;
